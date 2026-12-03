@@ -84,29 +84,28 @@ Send the QR code or `exp://` link. Keep Metro running while they test.
 
 ## Versioning
 
-User-facing versions are per environment in `env-versions.json`. `package.json` `version` is package identity only. Android `versionCode` / iOS `buildNumber` still auto-increment on EAS (remote).
+The app version is `package.json` `version`, one version for every environment (same as glance-frontend, glance-backend and glance-connector). Android `versionCode` / iOS `buildNumber` still auto-increment on EAS (remote).
 
 ```bash
-pnpm version:get              # all environments
-pnpm version:get:staging
-pnpm version:set 1.2.0 -- --env=staging
-pnpm version:bump:staging     # or: pnpm version:bump -- --env=staging
+pnpm version:get
+pnpm version:set 1.2.0
+pnpm version:bump:patch       # or :minor / :major
 ```
 
 `pnpm build:staging`, `pnpm build:production`, and the platform-specific `build:*` scripts (except `*:no-bump`) prompt before packaging:
 
 ```
-Current staging version is 1.0.0. Do you want to bump it? [y/N]
+Current version is 1.0.0. Do you want to bump it? [y/N]
 ```
 
-Answer `y` / `yes` to patch-bump **that environment only**. Anything else keeps the current env version. Commit `env-versions.json` when a bump is accepted. `version:set` and `version:bump` require `--env`.
+Answer `y` / `yes` to patch-bump `package.json`. Anything else keeps the current version. Commit `package.json` when a bump is accepted.
 
 | Override | Effect |
 |---|---|
-| `SKIP_VERSION_BUMP=1 pnpm build:staging` | No prompt; keep current env version |
+| `SKIP_VERSION_BUMP=1 pnpm build:staging` | No prompt; keep current version |
 | `pnpm build:staging:no-bump` | Same as skip |
-| `MOBILE_VERSION=1.2.0 pnpm build:staging` | Skip bump prompt; writes `1.2.0` into that env in `env-versions.json` so the EAS worker matches |
-| CI (`CI` / `GITHUB_ACTIONS` / …) | No prompt; keep current env version |
+| `MOBILE_VERSION=1.2.0 pnpm build:staging` | Skip bump prompt; writes `1.2.0` into `package.json` so the EAS worker matches |
+| CI (`CI` / `GITHUB_ACTIONS` / …) | No prompt; keep current version |
 
 Do not call `npx eas-cli build` directly if you want the bump prompt — use the `pnpm build:*` scripts.
 
