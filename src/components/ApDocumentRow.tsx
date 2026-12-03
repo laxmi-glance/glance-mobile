@@ -11,7 +11,7 @@ import {
   vendorName,
 } from "../utils/approval";
 import { documentTypeLabel } from "../utils/documentType";
-import { formatMoney } from "../utils/money";
+import { formatMoney, getBooksCurrency } from "../utils/money";
 import { formatDateTime } from "../utils/dates";
 import { fonts, radius, space, useAppTheme, useThemedStyles, type ThemeTokens } from "../theme";
 
@@ -20,9 +20,11 @@ const CARD_INSET = 14;
 type Props = {
   item: FinancialDocumentListItem;
   onPress: () => void;
+  /** Approval is switched off for purchase documents: pending ones are drafts. */
+  approvalOff?: boolean;
 };
 
-export default function ApDocumentRow({ item, onPress }: Props) {
+export default function ApDocumentRow({ item, onPress, approvalOff = false }: Props) {
   const { colors } = useAppTheme();
   const styles = useThemedStyles(createStyles);
   const processing = isProcessingRow(item);
@@ -46,9 +48,7 @@ export default function ApDocumentRow({ item, onPress }: Props) {
               {title}
             </Text>
             <Text style={styles.amount} numberOfLines={1}>
-              {processing
-                ? "—"
-                : formatMoney(item.total ?? item.line_total, item.invoice_currency || "INR")}
+              {processing ? "—" : formatMoney(item.total ?? item.line_total, getBooksCurrency())}
             </Text>
           </View>
           <Text style={styles.vendor} numberOfLines={1}>
@@ -67,8 +67,8 @@ export default function ApDocumentRow({ item, onPress }: Props) {
           ) : null}
           <StatusBadge
             compact
-            label={documentLifecycleLabel(item)}
-            tone={documentLifecycleTone(item)}
+            label={documentLifecycleLabel(item, { approvalOff })}
+            tone={documentLifecycleTone(item, { approvalOff })}
           />
         </View>
         <View style={styles.metaBlock}>

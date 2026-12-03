@@ -71,7 +71,14 @@ export type ActionItem = {
 };
 
 export type PendingApprovalItem = {
+  /** The approval row (a policy step turn or a forwarded approval), not the document. */
   id: string;
+  /** The document to open. */
+  document_id?: string | null;
+  entity_type?: string | null;
+  document_type?: string | null;
+  /** Set when the document is under an approval policy: the step that is this user's turn. */
+  approval_step?: { sequence: number; name?: string | null; policy?: string | null } | null;
   party_name?: string | null;
   invoice_number?: string | null;
   amount?: number | string | null;
@@ -84,8 +91,9 @@ export type BankAccount = {
   account_name?: string | null;
   bank_name?: string | null;
   account_type?: string | null;
-  current_balance?: number | string | null;
-  opening_balance?: number | string | null;
+  /** Closing balance of the latest bank statement, in the account's own currency. */
+  latest_balance?: number | string | null;
+  currency?: string | null;
 };
 
 export type PartySpend = {

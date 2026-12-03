@@ -18,7 +18,7 @@ import {
   voucherLabel,
 } from "../utils/accounting";
 import { formatDate } from "../utils/dates";
-import { formatInr, formatMoney } from "../utils/money";
+import { formatBooks, formatMoney } from "../utils/money";
 import { readInvoiceCurrencyAmount } from "../shared/tax/taxApiKeys";
 import useTaxRegime from "../hooks/useTaxRegime";
 
@@ -107,8 +107,8 @@ export default function JournalEntryScreen({ navigation, route }: Props) {
             </View>
             {entry.narration ? <Text style={styles.narration}>{entry.narration}</Text> : null}
             <View style={styles.totals}>
-              <Total label="Debit" value={formatInr(entry.total_debit)} />
-              <Total label="Credit" value={formatInr(entry.total_credit)} />
+              <Total label="Debit" value={formatBooks(entry.total_debit)} />
+              <Total label="Credit" value={formatBooks(entry.total_credit)} />
             </View>
           </View>
 
