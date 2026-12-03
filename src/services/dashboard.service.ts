@@ -57,7 +57,15 @@ class DashboardService {
         break;
       }
     }
-    return accounts;
+    // An account added or removed between two page requests shifts the pages; count it once.
+    const seen = new Set<string>();
+    return accounts.filter((acc) => {
+      if (seen.has(acc.id)) {
+        return false;
+      }
+      seen.add(acc.id);
+      return true;
+    });
   }
 
   async getPlSnapshot(period: DashboardPeriod = "fy") {
