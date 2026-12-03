@@ -1,4 +1,4 @@
-import { formatInr, humanizeKey } from "./money";
+import { formatBooks, humanizeKey } from "./money";
 import type {
   ActivityChangeRow,
   BalanceSheetReport,
@@ -35,9 +35,9 @@ export function formatDrCr(debit?: number | null, credit?: number | null): strin
     return EMPTY;
   }
   if (hasDebit && hasCredit) {
-    return `${formatInr(dr)} Dr · ${formatInr(cr)} Cr`;
+    return `${formatBooks(dr)} Dr · ${formatBooks(cr)} Cr`;
   }
-  return hasDebit ? `${formatInr(dr)} Dr` : `${formatInr(cr)} Cr`;
+  return hasDebit ? `${formatBooks(dr)} Dr` : `${formatBooks(cr)} Cr`;
 }
 
 export function formatSignedAmount(value?: number | null): string {
@@ -46,12 +46,12 @@ export function formatSignedAmount(value?: number | null): string {
   }
   const amount = toAmount(value);
   if (!isSignificant(amount)) {
-    return formatInr(0);
+    return formatBooks(0);
   }
   if (amount < 0) {
-    return `-${formatInr(Math.abs(amount))}`;
+    return `-${formatBooks(Math.abs(amount))}`;
   }
-  return formatInr(amount);
+  return formatBooks(amount);
 }
 
 export function formatReportAmount(
@@ -413,12 +413,12 @@ export function buildProfitAndLossModel(report: ProfitAndLossReport): FinancialR
 
   return {
     figures: [
-      figure("income", "Income", formatInr(incomeTotal)),
-      figure("expenses", "Expenses", formatInr(expenseTotal)),
+      figure("income", "Income", formatBooks(incomeTotal)),
+      figure("expenses", "Expenses", formatBooks(expenseTotal)),
       figure(
         "net",
         netProfit < 0 ? "Nett loss" : "Nett profit",
-        formatInr(Math.abs(netProfit)),
+        formatBooks(Math.abs(netProfit)),
         netProfit < 0 ? "danger" : isSignificant(netProfit) ? "success" : "neutral"
       ),
     ],
@@ -560,9 +560,9 @@ export function buildBalanceSheetModel(report: BalanceSheetReport): FinancialRep
 
   return {
     figures: [
-      figure("assets", "Assets", formatInr(assetTotal)),
-      figure("liabilities", "Liabilities", formatInr(liabilityTotal)),
-      figure("equity", "Equity", formatInr(equityTotal)),
+      figure("assets", "Assets", formatBooks(assetTotal)),
+      figure("liabilities", "Liabilities", formatBooks(liabilityTotal)),
+      figure("equity", "Equity", formatBooks(equityTotal)),
       figure(
         "status",
         "Equation",
@@ -713,8 +713,8 @@ export function buildTrialBalanceModel(report: TrialBalanceReport): FinancialRep
 
   return {
     figures: [
-      figure("debit", "Closing debit", formatInr(totals.closingDebit)),
-      figure("credit", "Closing credit", formatInr(totals.closingCredit)),
+      figure("debit", "Closing debit", formatBooks(totals.closingDebit)),
+      figure("credit", "Closing credit", formatBooks(totals.closingCredit)),
       figure(
         "status",
         "Trial balance",
@@ -806,8 +806,8 @@ export function buildGroupSummaryModel(report: TrialBalanceReport): FinancialRep
   return {
     figures: [
       figure("groups", "Groups", String(groupCount)),
-      figure("debit", "Closing debit", formatInr(grand.closingDebit)),
-      figure("credit", "Closing credit", formatInr(grand.closingCredit)),
+      figure("debit", "Closing debit", formatBooks(grand.closingDebit)),
+      figure("credit", "Closing credit", formatBooks(grand.closingCredit)),
     ],
     nodes,
     notices: reportNotices(report),

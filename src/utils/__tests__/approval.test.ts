@@ -13,6 +13,9 @@ import {
   currentApprovalRun,
   displayName,
   documentLifecycleLabel,
+  purchaseApprovalRequired,
+  approvalRequiredFor,
+  approvalTone,
   isProcessingRow,
   uploaderName,
   vendorName,
@@ -228,7 +231,14 @@ describe("approval trail", () => {
   it("leaves the role-based gate alone without a trail or once the document is decided", () => {
     const gate = { canApprove: false, canReject: true };
     expect(applyApprovalTrail(gate, detail({ approval_status: "pending" }), null)).toBe(gate);
-    expect(applyApprovalTrail(gate, detail({ approval_status: "approved" }), trail())).toBe(gate);
+    // The backend reports no policy for an approved document (no run is deciding it).
+    expect(
+      applyApprovalTrail(
+        gate,
+        detail({ approval_status: "approved" }),
+        trail({ approval_status: "approved", governed_by_policy: false })
+      )
+    ).toBe(gate);
     expect(
       applyApprovalTrail(
         gate,
@@ -347,5 +357,152 @@ describe("approval trail edge cases", () => {
       currentApprovalRun({ ...base, approval_status: "approved", runs: [run("approved")] })?.id
     ).toBe("r-1");
     expect(approvalStepRows({ ...base, runs: [run("cancelled")] })).toEqual([]);
+  });
+});
+
+describe("approval trail with the current backend", () => {
+  const person = (id: string, name: string) => ({ id, name });
+  const both = { canApprove: true, canReject: true };
+  const base: ApprovalTrail = {
+    approval_status: "pending",
+    governed_by_policy: true,
+    policy_name: "Large purchases",
+    can_decide: false,
+    can_reject: false,
+    is_override: false,
+    current_step: null,
+    waiting_for: [],
+    details_missing: [],
+    runs: [],
+  };
+  const doc = (approval_status: "pending" | "approved" | "rejected") => ({
+    id: "doc-1",
+    created_on: "2026-04-03T00:00:00Z",
+    approval_status,
+  });
+
+  it("lets an approver reject, but not approve, a document its policy holds", () => {
+    const held = { ...base, can_reject: true, details_missing: ["Vendor", "Cost centre"] };
+    expect(applyApprovalTrail(both, doc("pending"), held)).toEqual({
+      canApprove: false,
+      canReject: true,
+      reason: "Complete the document before approval. Missing: Vendor, Cost centre.",
+    });
+    expect(approvalProgressLine(held)).toBe(
+      "Approval starts once the document is complete. Missing: Vendor, Cost centre"
+    );
+  });
+
+  it("follows the server for a rejected document a policy covers", () => {
+    // Approving it restarts the policy at step 1: only step 1's approvers, or an override.
+    const notMine = applyApprovalTrail(
+      { canApprove: true, canReject: false },
+      doc("rejected"),
+      base
+    );
+    expect(notMine.canApprove).toBe(false);
+    expect(notMine.canReject).toBe(false);
+    expect(
+      applyApprovalTrail({ canApprove: false, canReject: false }, doc("rejected"), {
+        ...base,
+        approval_status: "rejected",
+        can_decide: true,
+      })
+    ).toEqual({ canApprove: true, canReject: false });
+  });
+
+  it("keeps the role gate for a decided document no policy covers", () => {
+    const gate = { canApprove: false, canReject: true };
+    expect(
+      applyApprovalTrail(gate, doc("approved"), {
+        ...base,
+        approval_status: "approved",
+        governed_by_policy: false,
+      })
+    ).toBe(gate);
+  });
+
+  it("still names who a pending step waits for", () => {
+    expect(
+      applyApprovalTrail(both, doc("pending"), { ...base, waiting_for: [person("u-b", "Bina")] })
+    ).toEqual({ canApprove: false, canReject: false, reason: "Waiting for Bina." });
+  });
+});
+
+describe("approval switched off for purchases", () => {
+  it("reads the company switch, keeping approval while the company is unknown", () => {
+    expect(purchaseApprovalRequired({ purchase_approval_enabled: false })).toBe(false);
+    expect(purchaseApprovalRequired({ purchase_approval_enabled: true })).toBe(true);
+    expect(purchaseApprovalRequired({})).toBe(true);
+    expect(purchaseApprovalRequired(null)).toBe(true);
+  });
+
+  it("calls a pending document a draft", () => {
+    expect(approvalLabel("pending", { approvalOff: true })).toBe("Draft");
+    expect(approvalLabel("pending")).toBe("Pending");
+    const row = {
+      id: "d-1",
+      created_on: "2026-04-03T00:00:00Z",
+      approval_status: "pending" as const,
+      total: 10,
+    };
+    expect(documentLifecycleLabel(row, { approvalOff: true })).toBe("Draft");
+    expect(
+      documentLifecycleLabel({ ...row, gl_posting_status: "POSTED" }, { approvalOff: true })
+    ).toBe("Posted");
+  });
+});
+
+describe("review follow-ups", () => {
+  it("uses the sales switch for a sales document", () => {
+    const company = { purchase_approval_enabled: false, sales_approval_enabled: true };
+    expect(approvalRequiredFor(company, "AR")).toBe(true);
+    expect(approvalRequiredFor(company, "AP")).toBe(false);
+    expect(approvalRequiredFor(company, null)).toBe(false);
+  });
+
+  it("gives a draft a neutral tone", () => {
+    expect(approvalTone("pending", { approvalOff: true })).toBe("neutral");
+    expect(approvalTone("pending")).toBe("queued");
+  });
+
+  it("explains a refusal with the role reason before listing approvers", () => {
+    const gate = applyApprovalTrail(
+      {
+        canApprove: false,
+        canReject: false,
+        reason: "You cannot approve a document you uploaded.",
+      },
+      { id: "doc-1", created_on: "2026-04-03T00:00:00Z", approval_status: "pending" },
+      {
+        approval_status: "pending",
+        governed_by_policy: true,
+        can_decide: false,
+        is_override: false,
+        waiting_for: [{ id: "u-b", name: "Bina" }],
+        runs: [],
+      }
+    );
+    expect(gate.reason).toBe("You cannot approve a document you uploaded.");
+  });
+});
+
+describe("second review follow-ups", () => {
+  it("adds no hint for a user who cannot approve at all", () => {
+    const gate = { canApprove: false, canReject: false };
+    expect(
+      applyApprovalTrail(
+        gate,
+        { id: "doc-1", created_on: "2026-04-03T00:00:00Z", approval_status: "pending" },
+        {
+          approval_status: "pending",
+          governed_by_policy: true,
+          can_decide: false,
+          is_override: false,
+          waiting_for: [{ id: "u-b", name: "Bina" }],
+          runs: [],
+        }
+      )
+    ).toBe(gate);
   });
 });

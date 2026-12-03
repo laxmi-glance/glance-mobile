@@ -20,11 +20,14 @@ import { radius, space, useAppTheme, useThemedStyles, type ThemeTokens } from ".
 import type { LedgerAccount, LedgerGroup } from "../types/accounting";
 import type { RootStackParamList } from "../types/navigation";
 import { ledgerGroupPath, ledgerNature } from "../utils/accounting";
+import useTaxRegime from "../hooks/useTaxRegime";
 
 type Props = NativeStackScreenProps<RootStackParamList, "ChartOfAccounts">;
 type Tab = "accounts" | "groups";
 
 export default function ChartOfAccountsScreen({ navigation }: Props) {
+  // Re-render in the books currency once the company's tax regime has loaded.
+  useTaxRegime();
   const { colors } = useAppTheme();
   const styles = useThemedStyles(createStyles);
   const { allows, loading: rbacLoading } = useRbac();

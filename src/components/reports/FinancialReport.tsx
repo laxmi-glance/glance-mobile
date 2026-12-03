@@ -25,6 +25,7 @@ import EmptyState from "../EmptyState";
 import { radius, space, useAppTheme, useThemedStyles, type ThemeTokens } from "../../theme";
 import type { FinancialReportModel, ReportFigure } from "../../types/reports";
 import type { ReportId } from "../../config/reports";
+import useTaxRegime from "../../hooks/useTaxRegime";
 
 type FinancialReportId = Extract<
   ReportId,
@@ -43,12 +44,16 @@ const EMPTY_COPY: Record<FinancialReportId, string> = {
 };
 
 export default function FinancialReport({ reportId }: Props) {
+  // Re-render in the books currency once the company's tax regime has loaded.
+  const { baseCurrency: booksCurrency } = useTaxRegime();
   const { colors } = useAppTheme();
   const styles = useThemedStyles(createStyles);
   const dateMode = reportId === "balance-sheet" ? "date" : "range";
   const { range, presets, setRange, ready } = useReportRange(dateMode);
   const [search, setSearch] = useState("");
-  const [model, setModel] = useState<FinancialReportModel | null>(null);
+  // The report as fetched. The model is built from it on render, so its figures follow the books
+  // currency (formatBooks) without fetching again when the tax regime arrives.
+  const [build, setBuild] = useState<(() => FinancialReportModel) | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -62,27 +67,30 @@ export default function FinancialReport({ reportId }: Props) {
         setRefreshing(true);
       } else {
         setLoading(true);
-        setModel(null);
+        setBuild(null);
       }
       try {
-        const next =
-          reportId === "profit-and-loss"
-            ? buildProfitAndLossModel(
-                await reportsService.getProfitAndLoss(range.startDate, range.endDate)
-              )
-            : reportId === "balance-sheet"
-              ? buildBalanceSheetModel(await reportsService.getBalanceSheet(range.endDate))
-              : reportId === "group-summary"
-                ? buildGroupSummaryModel(
-                    await reportsService.getTrialBalance(range.startDate, range.endDate)
-                  )
-                : buildTrialBalanceModel(
-                    await reportsService.getTrialBalance(range.startDate, range.endDate)
-                  );
+        let next: () => FinancialReportModel;
+        if (reportId === "profit-and-loss") {
+          const data = await reportsService.getProfitAndLoss(range.startDate, range.endDate);
+          next = () => buildProfitAndLossModel(data);
+        } else if (reportId === "balance-sheet") {
+          const data = await reportsService.getBalanceSheet(range.endDate);
+          next = () => buildBalanceSheetModel(data);
+        } else {
+          const data = await reportsService.getTrialBalance(range.startDate, range.endDate);
+          next =
+            reportId === "group-summary"
+              ? () => buildGroupSummaryModel(data)
+              : () => buildTrialBalanceModel(data);
+        }
+        // Build once here so a payload the builders cannot read shows the error state, as before.
+        next();
         if (requestId !== requestRef.current) {
           return;
         }
-        setModel(next);
+        // A function in state must be wrapped, or React would call it as an updater.
+        setBuild(() => next);
         setExpanded({});
         setError(null);
       } catch (err) {
@@ -106,6 +114,24 @@ export default function FinancialReport({ reportId }: Props) {
     }
     void load("load"); // eslint-disable-line react-hooks/set-state-in-effect -- load report after async API call
   }, [load, ready]);
+
+  const built = useMemo(
+    () => {
+      if (!build) {
+        return { model: null, error: null };
+      }
+      try {
+        return { model: build(), error: null };
+      } catch {
+        return { model: null, error: "Unable to load this report." };
+      }
+    },
+    // booksCurrency: the builders format figures with formatBooks, which reads it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [build, booksCurrency]
+  );
+  const model = built.model;
+  const shownError = error || built.error;
 
   const nodes = useMemo(
     () => filterReportNodes(model?.nodes || [], search),
@@ -156,14 +182,18 @@ export default function FinancialReport({ reportId }: Props) {
             />
           }
         >
-          {error ? (
+          {shownError ? (
             <View style={styles.errorBlock}>
-              <EmptyState icon="cloud-offline-outline" title="Could not load report" hint={error} />
+              <EmptyState
+                icon="cloud-offline-outline"
+                title="Could not load report"
+                hint={shownError}
+              />
               <Button label="Try again" onPress={() => void load("load")} />
             </View>
           ) : null}
 
-          {model && !error ? (
+          {model && !shownError ? (
             <>
               {model.figures.length ? (
                 <ScrollView

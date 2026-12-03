@@ -9,12 +9,14 @@ import {
   getSectionLabel,
 } from "../../config/dashboard";
 import { formatDate, formatDateTime } from "../../utils/dates";
-import { formatInr } from "../../utils/money";
+import { formatBooks, formatMoney, getBooksCurrency } from "../../utils/money";
+import { inBooksCurrency, isCreditCard, summariseCashPosition } from "../../utils/cashPosition";
 import { postingStatusLabel } from "../../utils/accounting";
 import { radius, space, useAppTheme, useThemedStyles, type ThemeTokens } from "../../theme";
 import type { CompleteDashboard, DashboardPerms, DashboardSecondary } from "../../types/dashboard";
 import WidgetCard, { WidgetEmpty, WidgetSkeleton } from "./WidgetCard";
 import type { IconName } from "../../config/features";
+import useTaxRegime from "../../hooks/useTaxRegime";
 
 export type HomeNavigation = {
   openNotifications: () => void;
@@ -138,7 +140,7 @@ function PartyList({
               </Text>
               <Text style={styles.listMeta}>{party.count ?? 0} invoices</Text>
             </View>
-            <Text style={styles.listAmount}>{formatInr(party.total, true)}</Text>
+            <Text style={styles.listAmount}>{formatBooks(party.total, true)}</Text>
           </View>
         ))
       )}
@@ -157,6 +159,8 @@ export default function DashboardFeed({
   unreadErrors,
   navigation,
 }: Props) {
+  // Re-render in the books currency once the company's tax regime has loaded.
+  useTaxRegime();
   const { colors } = useAppTheme();
   const styles = useThemedStyles(createStyles);
   if (loading) {
@@ -341,7 +345,7 @@ export default function DashboardFeed({
                 <TouchableOpacity
                   key={item.id}
                   style={styles.listRow}
-                  onPress={() => navigation.openApDocument(item.id)}
+                  onPress={() => navigation.openApDocument(item.document_id || item.id)}
                 >
                   <View style={styles.listCopy}>
                     <Text style={styles.listTitle} numberOfLines={1}>
@@ -350,9 +354,10 @@ export default function DashboardFeed({
                     <Text style={styles.listMeta}>
                       {item.invoice_number || "No invoice #"}
                       {item.waiting_days != null ? ` · ${item.waiting_days}d` : ""}
+                      {item.approval_step ? ` · Step ${item.approval_step.sequence}` : ""}
                     </Text>
                   </View>
-                  <Text style={styles.listAmount}>{formatInr(item.amount, true)}</Text>
+                  <Text style={styles.listAmount}>{formatBooks(item.amount, true)}</Text>
                 </TouchableOpacity>
               ))
             )}
@@ -365,20 +370,18 @@ export default function DashboardFeed({
           return null;
         }
         const accounts = secondary.bankAccounts.data;
-        const total = accounts.reduce(
-          (sum, acc) => sum + num(acc.current_balance ?? acc.opening_balance),
-          0
-        );
+        const books = getBooksCurrency();
+        const cash = summariseCashPosition(accounts, books);
         return (
           <WidgetCard title="Cash position" icon="wallet-outline">
             {accounts.length === 0 ? (
               <WidgetEmpty text="No bank accounts connected." />
             ) : (
               <>
-                <Text style={styles.hero}>{formatInr(total, true)}</Text>
-                <Text style={styles.meta}>
-                  Across {accounts.length} bank account{accounts.length === 1 ? "" : "s"}
+                <Text style={styles.hero}>
+                  {cash.total == null ? "—" : formatBooks(cash.total, true)}
                 </Text>
+                <Text style={styles.meta}>{cash.meta}</Text>
                 {accounts.slice(0, 5).map((acc) => (
                   <View key={acc.id} style={styles.listRow}>
                     <View style={styles.listCopy}>
@@ -390,7 +393,13 @@ export default function DashboardFeed({
                       </Text>
                     </View>
                     <Text style={styles.listAmount}>
-                      {formatInr(acc.current_balance ?? acc.opening_balance, true)}
+                      {acc.latest_balance == null || acc.latest_balance === ""
+                        ? "No statement"
+                        : `${
+                            inBooksCurrency(acc, books)
+                              ? formatBooks(acc.latest_balance, true)
+                              : formatMoney(acc.latest_balance, acc.currency || books)
+                          }${isCreditCard(acc) ? " owed" : ""}`}
                     </Text>
                   </View>
                 ))}
@@ -425,12 +434,12 @@ export default function DashboardFeed({
           >
             <StatGrid
               items={[
-                { label: "Income", value: formatInr(totalIncome, true), tone: "up" },
-                { label: "Expenses", value: formatInr(totalExpense, true), tone: "down" },
+                { label: "Income", value: formatBooks(totalIncome, true), tone: "up" },
+                { label: "Expenses", value: formatBooks(totalExpense, true), tone: "down" },
               ]}
             />
             <Text style={[styles.hero, { marginTop: 12 }, net >= 0 ? styles.up : styles.down]}>
-              {formatInr(net, true)}
+              {formatBooks(net, true)}
             </Text>
             <Text style={styles.meta}>Net profit / loss</Text>
           </WidgetCard>
@@ -479,12 +488,12 @@ export default function DashboardFeed({
           >
             <StatGrid
               items={[
-                { label: "Assets", value: formatInr(num(nested(data, "assets")?.total), true) },
+                { label: "Assets", value: formatBooks(num(nested(data, "assets")?.total), true) },
                 {
                   label: "Liabilities",
-                  value: formatInr(num(nested(data, "liabilities")?.total), true),
+                  value: formatBooks(num(nested(data, "liabilities")?.total), true),
                 },
-                { label: "Equity", value: formatInr(num(nested(data, "equity")?.total), true) },
+                { label: "Equity", value: formatBooks(num(nested(data, "equity")?.total), true) },
               ]}
             />
           </WidgetCard>
@@ -507,11 +516,15 @@ export default function DashboardFeed({
           <WidgetCard title="Cash flow (30 days)" icon="swap-vertical-outline">
             <StatGrid
               items={[
-                { label: "Inflow", value: formatInr(num(data.total_inflow), true), tone: "up" },
-                { label: "Outflow", value: formatInr(num(data.total_outflow), true), tone: "down" },
+                { label: "Inflow", value: formatBooks(num(data.total_inflow), true), tone: "up" },
+                {
+                  label: "Outflow",
+                  value: formatBooks(num(data.total_outflow), true),
+                  tone: "down",
+                },
                 {
                   label: "Net",
-                  value: formatInr(num(data.net), true),
+                  value: formatBooks(num(data.net), true),
                   tone: num(data.net) >= 0 ? "up" : "down",
                 },
               ]}
@@ -538,17 +551,17 @@ export default function DashboardFeed({
               items={[
                 {
                   label: "AR outstanding",
-                  value: formatInr(num(data.ar_outstanding), true),
+                  value: formatBooks(num(data.ar_outstanding), true),
                   tone: "up",
                 },
                 {
                   label: "AP outstanding",
-                  value: formatInr(num(data.ap_outstanding), true),
+                  value: formatBooks(num(data.ap_outstanding), true),
                   tone: "down",
                 },
                 {
                   label: "Net AR − AP",
-                  value: formatInr(num(data.net), true),
+                  value: formatBooks(num(data.net), true),
                   tone: num(data.net) >= 0 ? "up" : "down",
                 },
               ]}
@@ -594,7 +607,7 @@ export default function DashboardFeed({
               <WidgetEmpty text="TDS summary unavailable." />
             ) : (
               <>
-                <Text style={styles.hero}>{formatInr(num(data.total_tds), true)}</Text>
+                <Text style={styles.hero}>{formatBooks(num(data.total_tds), true)}</Text>
                 <Text style={styles.meta}>
                   From {num(data.document_count)} approved document
                   {num(data.document_count) === 1 ? "" : "s"}
@@ -602,7 +615,7 @@ export default function DashboardFeed({
                 {sectionsList.slice(0, 4).map((row) => (
                   <View key={row.section} style={styles.listRow}>
                     <Text style={styles.listTitle}>{row.section}</Text>
-                    <Text style={styles.listAmount}>{formatInr(row.amount, true)}</Text>
+                    <Text style={styles.listAmount}>{formatBooks(row.amount, true)}</Text>
                   </View>
                 ))}
               </>
@@ -622,17 +635,17 @@ export default function DashboardFeed({
               <WidgetEmpty text="Benchmark data unavailable." />
             ) : (
               <>
-                <Text style={styles.hero}>{formatInr(num(data.current_net_profit), true)}</Text>
+                <Text style={styles.hero}>{formatBooks(num(data.current_net_profit), true)}</Text>
                 <Text style={styles.meta}>Net profit (FY to date)</Text>
                 <StatGrid
                   items={[
                     {
                       label: "Same period last FY",
-                      value: formatInr(num(data.prior_ytd_net_profit), true),
+                      value: formatBooks(num(data.prior_ytd_net_profit), true),
                     },
                     {
                       label: data.prior_fy_label ? String(data.prior_fy_label) : "Prior FY",
-                      value: formatInr(num(data.prior_full_fy_net_profit), true),
+                      value: formatBooks(num(data.prior_full_fy_net_profit), true),
                     },
                   ]}
                 />
@@ -875,7 +888,7 @@ export default function DashboardFeed({
                         {formatDate(entry.date)} · {postingStatusLabel(entry.post_status)}
                       </Text>
                     </View>
-                    <Text style={styles.listAmount}>{formatInr(entry.total_debit, true)}</Text>
+                    <Text style={styles.listAmount}>{formatBooks(entry.total_debit, true)}</Text>
                   </>
                 );
                 if (!perms.canViewGl) {

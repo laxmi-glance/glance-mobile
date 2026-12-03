@@ -8,7 +8,7 @@ import {
   previousIsoDate,
   voucherLabel,
 } from "../accounting";
-import { formatInr } from "../money";
+import { formatBooks } from "../money";
 
 describe("posting status", () => {
   test("labels known journal statuses", () => {
@@ -53,15 +53,15 @@ describe("ledger labels", () => {
 
 describe("amounts", () => {
   test("shows debit and credit sides from the signed balance", () => {
-    expect(formatDrCr(120)).toBe(`${formatInr(120)} Dr`);
-    expect(formatDrCr(-40)).toBe(`${formatInr(40)} Cr`);
-    expect(formatDrCr(0)).toBe(formatInr(0));
+    expect(formatDrCr(120)).toBe(`${formatBooks(120)} Dr`);
+    expect(formatDrCr(-40)).toBe(`${formatBooks(40)} Cr`);
+    expect(formatDrCr(0)).toBe(formatBooks(0));
     expect(formatDrCr(null)).toBe("—");
   });
 
   test("hides a zero side amount", () => {
     expect(formatSideAmount(0)).toBe("—");
-    expect(formatSideAmount("15.5")).toBe(formatInr(15.5));
+    expect(formatSideAmount("15.5")).toBe(formatBooks(15.5));
   });
 
   test("steps back one calendar day", () => {

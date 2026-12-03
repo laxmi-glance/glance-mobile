@@ -89,6 +89,8 @@ export interface FinancialDocumentListItem {
   tax?: string | number | null;
   tds?: string | number | null;
   invoice_currency?: string | null;
+  /** Books currency per unit of invoice_currency, when the invoice is in a foreign currency. */
+  exchange_rate_applied?: string | number | null;
   gl_posting_status?: GLPostingStatus | null;
   approval_status?: ApprovalStatus | null;
   validation_status?: ValidationStatus | string | null;
@@ -317,6 +319,13 @@ export interface ApprovalTrail {
   policy_name?: string | null;
   /** Whether the signed-in user may approve or reject right now. */
   can_decide: boolean;
+  /**
+   * Whether the signed-in user may reject. Equals can_decide, except for a document its policy
+   * holds until details are filled in: nobody may approve it, but an approver may reject it.
+   */
+  can_reject?: boolean;
+  /** What the document lacks before its approval policy sends it to approvers. */
+  details_missing?: string[];
   /** True when deciding would be an owner or admin override of someone else's step. */
   is_override: boolean;
   current_step?: {

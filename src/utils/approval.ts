@@ -13,20 +13,56 @@ export function isProcessingRow(item: FinancialDocumentListItem): boolean {
   return Boolean(item.status) && item.approval_status == null && item.total == null;
 }
 
-export function approvalLabel(status?: ApprovalStatus | null): string {
+/**
+ * Whether purchase (AP) documents need approval in this company. A company can switch approval
+ * off (Company Settings, Features): documents are then drafts until someone saves and posts them,
+ * with no approver or policy. True while the company is unknown.
+ */
+export function purchaseApprovalRequired(
+  company: { purchase_approval_enabled?: boolean } | null | undefined
+): boolean {
+  return company?.purchase_approval_enabled !== false;
+}
+
+/**
+ * Whether a document of *entityType* needs approval: the sales switch for AR (a sales document can
+ * reach the payable screen from Home's pending approvals), the purchase switch otherwise.
+ */
+export function approvalRequiredFor(
+  company:
+    { purchase_approval_enabled?: boolean; sales_approval_enabled?: boolean } | null | undefined,
+  entityType?: string | null
+): boolean {
+  if (String(entityType || "").toUpperCase() === "AR") {
+    return company?.sales_approval_enabled !== false;
+  }
+  return purchaseApprovalRequired(company);
+}
+
+export function approvalLabel(
+  status?: ApprovalStatus | null,
+  { approvalOff = false }: { approvalOff?: boolean } = {}
+): string {
   switch (status) {
     case "approved":
       return "Approved";
     case "rejected":
       return "Rejected";
     case "pending":
-      return "Pending";
+      return approvalOff ? "Draft" : "Pending";
     default:
       return "—";
   }
 }
 
-export function approvalTone(status?: ApprovalStatus | null): StatusTone {
+export function approvalTone(
+  status?: ApprovalStatus | null,
+  { approvalOff = false }: { approvalOff?: boolean } = {}
+): StatusTone {
+  if (approvalOff && status === "pending") {
+    // A draft is not waiting for anyone.
+    return "neutral";
+  }
   switch (status) {
     case "approved":
       return "success";
@@ -43,7 +79,10 @@ function postingStatus(item: FinancialDocumentListItem): string {
   return String(item.gl_posting_status || "").toUpperCase();
 }
 
-export function documentLifecycleLabel(item: FinancialDocumentListItem): string {
+export function documentLifecycleLabel(
+  item: FinancialDocumentListItem,
+  { approvalOff = false }: { approvalOff?: boolean } = {}
+): string {
   if (isProcessingRow(item)) {
     return item.status || "Processing";
   }
@@ -54,10 +93,13 @@ export function documentLifecycleLabel(item: FinancialDocumentListItem): string 
   if (posting === "VOIDED") {
     return "Voided";
   }
-  return approvalLabel(item.approval_status);
+  return approvalLabel(item.approval_status, { approvalOff });
 }
 
-export function documentLifecycleTone(item: FinancialDocumentListItem): StatusTone {
+export function documentLifecycleTone(
+  item: FinancialDocumentListItem,
+  { approvalOff = false }: { approvalOff?: boolean } = {}
+): StatusTone {
   if (isProcessingRow(item)) {
     return "processing";
   }
@@ -68,7 +110,7 @@ export function documentLifecycleTone(item: FinancialDocumentListItem): StatusTo
   if (posting === "VOIDED") {
     return "failed";
   }
-  return approvalTone(item.approval_status);
+  return approvalTone(item.approval_status, { approvalOff });
 }
 
 export function uploaderName(item: FinancialDocumentListItem): string | null {
@@ -131,30 +173,58 @@ export function canActOnApproval(
   return { canApprove: true, canReject: true };
 }
 
+function trailNames(trail: ApprovalTrail): string[] {
+  return (trail.waiting_for || []).map((person) => person?.name).filter(Boolean) as string[];
+}
+
+function missingDetails(trail: ApprovalTrail): string {
+  return (trail.details_missing || []).filter(Boolean).join(", ");
+}
+
 /**
  * Narrow or widen the role-based gate with what the server says about this document.
  *
- * While a document is pending, the server knows whose turn it is: an assigned approver, the
- * approvers of the current policy step, or an owner or admin overriding. Decided documents keep
- * the role-based gate (reversing a decision is not a step).
+ * The server knows whose turn it is while a document is pending, and for every document an
+ * approval policy covers (approving a rejected one restarts the policy at step 1, so only step 1's
+ * approvers or an override may). A document its policy holds until it is complete cannot be
+ * approved yet, but an approver may still reject it. Other decided documents keep the role-based
+ * gate (reversing a decision is not a step).
  */
 export function applyApprovalTrail(
   gate: ApprovalActionGate,
   doc: FinancialDocumentDetail,
   trail: ApprovalTrail | null | undefined
 ): ApprovalActionGate {
-  if (!trail || doc.approval_status !== "pending" || doc.gl_posting_status === "POSTED") {
+  if (!trail || doc.gl_posting_status === "POSTED") {
     return gate;
   }
-  if (trail.can_decide) {
-    return { canApprove: true, canReject: true };
+  const status = String(doc.approval_status || "").toLowerCase();
+  if (!trail.governed_by_policy && status !== "pending") {
+    return gate;
   }
-  const names = (trail.waiting_for || []).map((person) => person?.name).filter(Boolean);
-  return denied(
-    names.length
-      ? `Waiting for ${names.join(", ")}.`
-      : gate.reason || "This document is not waiting for your decision."
-  );
+  const canApprove = Boolean(trail.can_decide) && status !== "approved";
+  const canReject = Boolean(trail.can_decide || trail.can_reject) && status !== "rejected";
+  if (canApprove) {
+    // Pending: both. Rejected: approving it again (a rejected document cannot be re-rejected).
+    return { canApprove, canReject };
+  }
+  const missing = missingDetails(trail);
+  const names = trailNames(trail);
+  // The role gate's own reason (say, "you uploaded it") explains a refusal better than the list
+  // of approvers, which can include this user.
+  const roleDenied = !gate.canApprove && !gate.canReject;
+  if (roleDenied && !gate.reason && !canReject) {
+    // No approve permission at all: nothing to explain (no hint, as before the trail).
+    return gate;
+  }
+  const roleReason = roleDenied ? gate.reason : undefined;
+  const reason = missing
+    ? `Complete the document before approval. Missing: ${missing}.`
+    : roleReason ||
+      (names.length
+        ? `Waiting for ${names.join(", ")}.`
+        : gate.reason || "This document is not waiting for your decision.");
+  return { canApprove, canReject, reason };
 }
 
 /** One line for the current state of an approval, or null when there is nothing to add. */
@@ -162,7 +232,11 @@ export function approvalProgressLine(trail: ApprovalTrail | null | undefined): s
   if (!trail) {
     return null;
   }
-  const names = (trail.waiting_for || []).map((person) => person?.name).filter(Boolean);
+  const missing = missingDetails(trail);
+  if (missing) {
+    return `Approval starts once the document is complete. Missing: ${missing}`;
+  }
+  const names = trailNames(trail);
   if (!names.length) {
     return null;
   }
