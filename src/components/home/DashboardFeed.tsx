@@ -10,7 +10,7 @@ import {
 } from "../../config/dashboard";
 import { formatDate, formatDateTime } from "../../utils/dates";
 import { formatBooks, formatMoney, getBooksCurrency } from "../../utils/money";
-import { inBooksCurrency, isCreditCard, summariseCashPosition } from "../../utils/cashPosition";
+import { cashAccountAmount, summariseCashPosition } from "../../utils/cashPosition";
 import { postingStatusLabel } from "../../utils/accounting";
 import { radius, space, useAppTheme, useThemedStyles, type ThemeTokens } from "../../theme";
 import type { CompleteDashboard, DashboardPerms, DashboardSecondary } from "../../types/dashboard";
@@ -393,13 +393,10 @@ export default function DashboardFeed({
                       </Text>
                     </View>
                     <Text style={styles.listAmount}>
-                      {acc.latest_balance == null || acc.latest_balance === ""
-                        ? "No statement"
-                        : `${
-                            inBooksCurrency(acc, books)
-                              ? formatBooks(acc.latest_balance, true)
-                              : formatMoney(acc.latest_balance, acc.currency || books)
-                          }${isCreditCard(acc) ? " owed" : ""}`}
+                      {cashAccountAmount(acc, books, {
+                        books: (value) => formatBooks(value, true),
+                        other: (value, code) => formatMoney(value, code),
+                      })}
                     </Text>
                   </View>
                 ))}

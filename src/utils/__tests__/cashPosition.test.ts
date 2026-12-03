@@ -1,4 +1,4 @@
-import { summariseCashPosition } from "../cashPosition";
+import { cashAccountAmount, summariseCashPosition } from "../cashPosition";
 
 describe("summariseCashPosition", () => {
   it("adds books-currency statement balances and lists the rest", () => {
@@ -56,5 +56,43 @@ describe("summariseCashPosition", () => {
         "INR"
       )
     ).toEqual({ total: 500000, meta: "Across 1 bank account · 1 credit card not counted" });
+  });
+
+  it("says there is no bank account when the company only has cards", () => {
+    expect(
+      summariseCashPosition(
+        [{ id: "k", account_type: "CreditCard", currency: "INR", latest_balance: 100 }],
+        "INR"
+      )
+    ).toEqual({ total: null, meta: "No bank accounts · 1 credit card not counted" });
+  });
+});
+
+describe("cashAccountAmount", () => {
+  const format = {
+    books: (value: number) => `B${value}`,
+    other: (value: number, code: string) => `${code}${value}`,
+  };
+
+  it("words a card balance as owed, or in credit when overpaid", () => {
+    expect(
+      cashAccountAmount({ id: "k", account_type: "CreditCard", latest_balance: 800 }, "INR", format)
+    ).toBe("B800 owed");
+    expect(
+      cashAccountAmount(
+        { id: "k", account_type: "CreditCard", latest_balance: -500 },
+        "INR",
+        format
+      )
+    ).toBe("B500 in credit");
+  });
+
+  it("shows other accounts in their own currency and says when there is no statement", () => {
+    expect(cashAccountAmount({ id: "a", currency: "USD", latest_balance: 20 }, "INR", format)).toBe(
+      "USD20"
+    );
+    expect(cashAccountAmount({ id: "a", latest_balance: null }, "INR", format)).toBe(
+      "No statement"
+    );
   });
 });
