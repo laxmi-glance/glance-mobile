@@ -42,13 +42,22 @@ class DashboardService {
   }
 
   async getBankAccounts(): Promise<BankAccount[]> {
-    const { data } = await apiClient.get<BankAccount[] | { results?: BankAccount[] }>(
-      "/bank/bank-all/"
-    );
-    if (Array.isArray(data)) {
-      return data;
+    // The account list annotates latest_balance (/bank/bank-all/ does not). It is paginated at
+    // most 100 per page, so read every page.
+    const accounts: BankAccount[] = [];
+    for (let page = 1; page <= 20; page += 1) {
+      const { data } = await apiClient.get<
+        BankAccount[] | { results?: BankAccount[]; next?: string | null }
+      >("/bank/", { params: { per_page: 100, page } });
+      if (Array.isArray(data)) {
+        return data;
+      }
+      accounts.push(...(data?.results || []));
+      if (!data?.next) {
+        break;
+      }
     }
-    return data?.results || [];
+    return accounts;
   }
 
   async getPlSnapshot(period: DashboardPeriod = "fy") {

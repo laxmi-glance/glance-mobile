@@ -5,6 +5,11 @@ export type CompanyProfile = {
   name?: string | null;
   logo?: string | null;
   logo_url?: string | null;
+  /** False when the company switched approval off for purchase documents (they stay drafts). */
+  purchase_approval_enabled?: boolean;
+  sales_approval_enabled?: boolean;
+  /** Books currency; blank means the jurisdiction default. */
+  base_currency?: string | null;
 };
 
 class CompanyService {

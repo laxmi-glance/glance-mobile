@@ -1,4 +1,4 @@
-import { formatInr } from "../money";
+import { formatBooks } from "../money";
 import { buildReportPresets } from "../reportPeriod";
 import {
   activityChangeRows,
@@ -92,14 +92,14 @@ const profitAndLoss: ProfitAndLossReport = {
 
 describe("report amounts", () => {
   test("formats debit and credit sides", () => {
-    expect(formatDrCr(10, 0)).toBe(`${formatInr(10)} Dr`);
-    expect(formatDrCr(0, 25)).toBe(`${formatInr(25)} Cr`);
-    expect(formatDrCr(10, 4)).toBe(`${formatInr(10)} Dr · ${formatInr(4)} Cr`);
+    expect(formatDrCr(10, 0)).toBe(`${formatBooks(10)} Dr`);
+    expect(formatDrCr(0, 25)).toBe(`${formatBooks(25)} Cr`);
+    expect(formatDrCr(10, 4)).toBe(`${formatBooks(10)} Dr · ${formatBooks(4)} Cr`);
     expect(formatDrCr(0, 0)).toBe("—");
   });
 
   test("prefixes a minus on negative signed amounts", () => {
-    expect(formatSignedAmount(-10)).toBe(`-${formatInr(10)}`);
+    expect(formatSignedAmount(-10)).toBe(`-${formatBooks(10)}`);
     expect(formatSignedAmount(null)).toBe("—");
   });
 });
@@ -185,7 +185,7 @@ describe("buildProfitAndLossModel", () => {
       "Indirect Incomes",
       "Nett Profit",
     ]);
-    expect(model.figures.find((item) => item.id === "net")?.value).toBe(formatInr(550));
+    expect(model.figures.find((item) => item.id === "net")?.value).toBe(formatBooks(550));
     expect(model.notices).toEqual(["Opening balance voucher is missing."]);
   });
 });

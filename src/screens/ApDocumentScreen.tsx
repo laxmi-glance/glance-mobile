@@ -2,34 +2,49 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { View, Text, ActivityIndicator, ScrollView, Alert } from "react-native";
 import { ApDocumentScreenProps } from "../types/navigation";
 import financialDocumentService from "../services/financialDocument.service";
-import type { FinancialDocumentDetail } from "../types/models";
+import companyService from "../services/company.service";
+import type { ApprovalTrail, FinancialDocumentDetail } from "../types/models";
 import StatusBadge from "../components/StatusBadge";
 import Card from "../components/Card";
 import DocumentPreview from "../components/DocumentPreview";
 import RejectReasonModal from "../components/RejectReasonModal";
 import ApprovalActions from "../components/ApprovalActions";
 import { formatDate, formatDateTime } from "../utils/dates";
-import { formatMoney, humanizeKey } from "../utils/money";
+import { foreignInvoiceLine, formatMoney, humanizeKey } from "../utils/money";
 import { resolvePayableAmounts, type PayableAmounts } from "../utils/payableAmounts";
 import { apiErrorMessage } from "../utils/errors";
 import {
+  applyApprovalTrail,
   approvalLabel,
+  approvalProgressLine,
+  approvalStepRows,
   approvalTone,
   canActOnApproval,
+  currentApprovalRun,
   displayName,
+  approvalRequiredFor,
   vendorName,
 } from "../utils/approval";
 import { useRbac } from "../hooks/useRbac";
 import { space, useAppTheme, useThemedStyles, type ThemeTokens } from "../theme";
 import Screen from "../components/Screen";
 import PageHeader from "../components/PageHeader";
+import TaxBreakdown from "../components/tax/TaxBreakdown";
+import { readBillToTaxId, readIndirectTaxId } from "../shared/tax/taxApiKeys";
+import { usePartyTaxDisplayRows } from "../utils/partyTaxDisplay";
+import useTaxRegime from "../hooks/useTaxRegime";
+import EmptyState from "../components/EmptyState";
 
 export default function ApDocumentScreen({ route, navigation }: ApDocumentScreenProps) {
+  const { jurisdiction: taxJurisdiction, baseCurrency } = useTaxRegime();
   const { colors } = useAppTheme();
   const styles = useThemedStyles(createStyles);
   const { documentId } = route.params;
   const rbac = useRbac();
+  const { canViewAp, loading: rbacLoading } = rbac;
   const [document, setDocument] = useState<FinancialDocumentDetail | null>(null);
+  const [trail, setTrail] = useState<ApprovalTrail | null>(null);
+  const [approvalOff, setApprovalOff] = useState(false);
   const [loading, setLoading] = useState(true);
   const [actingOn, setActingOn] = useState<"approved" | "rejected" | null>(null);
   const [rejectOpen, setRejectOpen] = useState(false);
@@ -40,11 +55,20 @@ export default function ApDocumentScreen({ route, navigation }: ApDocumentScreen
       fetchGen.current += 1;
       const gen = fetchGen.current;
       try {
-        const data = await financialDocumentService.getDocument(documentId);
+        const [data, trailData, company] = await Promise.all([
+          financialDocumentService.getDocument(documentId),
+          financialDocumentService.getApprovalTrail(documentId),
+          companyService.getCurrent(),
+        ]);
         if (gen !== fetchGen.current) {
           return;
         }
         setDocument(data);
+        setTrail(trailData);
+        // Keep what we knew when /company/ could not be loaded.
+        if (company) {
+          setApprovalOff(!approvalRequiredFor(company, data.entity_type));
+        }
       } catch (error: unknown) {
         if (gen !== fetchGen.current) {
           return;
@@ -64,8 +88,15 @@ export default function ApDocumentScreen({ route, navigation }: ApDocumentScreen
   );
 
   useEffect(() => {
-    void loadDocument(); // eslint-disable-line react-hooks/set-state-in-effect -- load document after async API call
-  }, [loadDocument]);
+    if (rbacLoading) {
+      return;
+    }
+    if (!canViewAp) {
+      setLoading(false); // eslint-disable-line react-hooks/set-state-in-effect -- nothing to load without permission
+      return;
+    }
+    void loadDocument();
+  }, [canViewAp, loadDocument, rbacLoading]);
 
   const submit = async (status: "approved" | "rejected", remarks?: string) => {
     if (!document) {
@@ -81,7 +112,13 @@ export default function ApDocumentScreen({ route, navigation }: ApDocumentScreen
         remarks,
       });
       setRejectOpen(false);
-      Alert.alert(status === "approved" ? "Approved" : "Rejected", "Approval status updated.");
+      // Under an approval policy an approval may be one step of several, so the document
+      // can still be pending afterwards.
+      if (status === "approved" && trail?.governed_by_policy) {
+        Alert.alert("Approval recorded", "Your approval has been saved.");
+      } else {
+        Alert.alert(status === "approved" ? "Approved" : "Rejected", "Approval status updated.");
+      }
       await loadDocument(false);
     } catch (error: unknown) {
       Alert.alert("Could not update approval", apiErrorMessage(error));
@@ -90,7 +127,26 @@ export default function ApDocumentScreen({ route, navigation }: ApDocumentScreen
     }
   };
 
-  if (loading || !document) {
+  if (!rbacLoading && !canViewAp) {
+    return (
+      <Screen edges={["bottom"]}>
+        <PageHeader
+          title="Document"
+          subtitle="Payable details"
+          icon="receipt-outline"
+          showBack
+          onBack={() => navigation.goBack()}
+        />
+        <EmptyState
+          icon="lock-closed-outline"
+          title="Documents are not available"
+          hint="Your role cannot view documents in this workspace."
+        />
+      </Screen>
+    );
+  }
+
+  if (loading || rbacLoading || !document) {
     return (
       <Screen edges={["bottom"]}>
         <PageHeader
@@ -107,10 +163,33 @@ export default function ApDocumentScreen({ route, navigation }: ApDocumentScreen
     );
   }
 
-  const currency = document.invoice_currency || "INR";
+  // Document, line and tax amounts are kept in the books currency (a foreign invoice's lines are
+  // converted when it is read); invoice_currency is the currency printed on the invoice.
+  const currency = baseCurrency;
+  const foreignCurrency = foreignInvoiceLine(document, baseCurrency);
   const amounts = resolvePayableAmounts(document);
   const approval = document.document_approval;
-  const actionGate = canActOnApproval(document, rbac.config, rbac.role, rbac.username);
+  // With approval switched off for this side (purchase or sales) there is no approver: documents are drafts until
+  // someone saves and posts them (web app). The web app hides approval actions then; so do we.
+  const actionGate = approvalOff
+    ? {
+        canApprove: false,
+        canReject: false,
+        reason:
+          document.approval_status === "pending" && document.gl_posting_status !== "POSTED"
+            ? "Approval is switched off for these documents. Post this draft from the web app."
+            : undefined,
+      }
+    : applyApprovalTrail(
+        canActOnApproval(document, rbac.config, rbac.role, rbac.username),
+        document,
+        trail
+      );
+  const progressLine = approvalProgressLine(trail);
+  const stepRows = approvalStepRows(trail);
+  const shownRun = currentApprovalRun(trail);
+  // A held or not-yet-started policy has no run; the trail still names the policy.
+  const policyName = shownRun?.policy_name || trail?.policy_name || "";
   const netDiffers =
     amounts.netPayable != null && amounts.total != null && amounts.netPayable !== amounts.total;
   const heroAmount = netDiffers ? amounts.netPayable : amounts.total;
@@ -121,12 +200,14 @@ export default function ApDocumentScreen({ route, navigation }: ApDocumentScreen
   const headerMeta = [
     documentType !== "—" ? documentType : null,
     invoiceDate !== "—" ? invoiceDate : null,
+    foreignCurrency,
   ]
     .filter(Boolean)
     .join(" · ");
   const amountRows = amountBreakdownRows(amounts, currency, netDiffers);
   const approvalRows = [
-    { label: "Requested to", value: displayName(approval?.requested_to) },
+    // Under a policy the progress card lists everyone the step is waiting for.
+    { label: "Requested to", value: policyName ? "" : displayName(approval?.requested_to) },
     { label: "Approved by", value: displayName(approval?.approved_by) },
     { label: "Approved at", value: formatDateTime(approval?.approved_at || document.approval_at) },
     { label: "Rejected at", value: formatDateTime(approval?.rejected_at) },
@@ -169,8 +250,8 @@ export default function ApDocumentScreen({ route, navigation }: ApDocumentScreen
           {dueDate !== "—" ? <Text style={styles.dueLine}>Due {dueDate}</Text> : null}
           <View style={styles.badgeRow}>
             <StatusBadge
-              label={approvalLabel(document.approval_status)}
-              tone={approvalTone(document.approval_status)}
+              label={approvalLabel(document.approval_status, { approvalOff })}
+              tone={approvalTone(document.approval_status, { approvalOff })}
             />
             {document.gl_posting_status ? (
               <StatusBadge
@@ -184,6 +265,8 @@ export default function ApDocumentScreen({ route, navigation }: ApDocumentScreen
         <ApprovalActions
           canApprove={actionGate.canApprove}
           canReject={actionGate.canReject}
+          approvalStatus={document.approval_status}
+          reason={actionGate.reason}
           actingOn={actingOn}
           onReject={() => setRejectOpen(true)}
           onApprove={() => {
@@ -191,8 +274,12 @@ export default function ApDocumentScreen({ route, navigation }: ApDocumentScreen
             Alert.alert(
               reversing ? "Approve rejected document" : "Approve document",
               reversing
-                ? "This payable was rejected. Approve it now?"
-                : "Approve this payable as per your workspace role?",
+                ? trail?.is_override
+                  ? "This payable was rejected, and its first approval step is assigned to someone else. Approve it as an override?"
+                  : "This payable was rejected. Approve it now?"
+                : trail?.is_override
+                  ? "This step is assigned to someone else. Approve it as an override?"
+                  : "Approve this payable as per your workspace role?",
               [
                 { text: "Cancel", style: "cancel" },
                 { text: "Approve", onPress: () => void submit("approved") },
@@ -211,14 +298,17 @@ export default function ApDocumentScreen({ route, navigation }: ApDocumentScreen
           </Card>
         ) : null}
 
-        {amountRows.length ? (
+        {amountRows.length || hasCalculatedTaxComponents(document, taxJurisdiction) ? (
           <Card style={styles.section}>
             <Text style={styles.sectionTitle}>Amounts</Text>
             {amountRows.map((row) => (
               <InfoRow key={row.label} label={row.label} value={row.value} />
             ))}
+            <DocumentTaxBreakdown document={document} currency={currency} />
           </Card>
         ) : null}
+
+        <DocumentPartyTax document={document} />
 
         {parentItems.length ? (
           <Card style={styles.section}>
@@ -235,6 +325,20 @@ export default function ApDocumentScreen({ route, navigation }: ApDocumentScreen
                   )}
                 </Text>
               </View>
+            ))}
+          </Card>
+        ) : null}
+
+        {stepRows.length || progressLine || policyName ? (
+          <Card style={styles.section}>
+            <Text style={styles.sectionTitle}>Approval progress</Text>
+            {policyName ? <InfoRow label="Policy" value={policyName} /> : null}
+            {progressLine ? <InfoRow label="Now" value={progressLine} /> : null}
+            {shownRun?.status === "rejected" && shownRun.end_reason ? (
+              <InfoRow label="Rejected" value={shownRun.end_reason} />
+            ) : null}
+            {stepRows.map((row) => (
+              <InfoRow key={row.label} label={row.label} value={row.value} />
             ))}
           </Card>
         ) : null}
@@ -266,13 +370,71 @@ export default function ApDocumentScreen({ route, navigation }: ApDocumentScreen
           lead={
             document.approval_status === "approved"
               ? "This payable is approved. Add a reason to reject it."
-              : "A reason is required so the submitter knows what to fix."
+              : trail?.is_override
+                ? "This step is assigned to someone else. Rejecting it is recorded as an override and ends the approval."
+                : "A reason is required so the submitter knows what to fix."
           }
           onClose={() => setRejectOpen(false)}
           onSubmit={(remarks) => void submit("rejected", remarks)}
         />
       </ScrollView>
     </Screen>
+  );
+}
+
+function hasCalculatedTaxComponents(
+  document: FinancialDocumentDetail,
+  jurisdiction: string
+): boolean {
+  // India keeps today's screen; regimes without a CGST/SGST/IGST split show their own components.
+  return (
+    jurisdiction !== "IN" &&
+    Array.isArray(document.calculated_tax_components) &&
+    document.calculated_tax_components.some((row) => row && Number(row.amount) !== 0)
+  );
+}
+
+function DocumentTaxBreakdown({
+  document,
+  currency,
+}: {
+  document: FinancialDocumentDetail;
+  currency: string;
+}) {
+  const { jurisdiction } = useTaxRegime();
+  if (!hasCalculatedTaxComponents(document, jurisdiction)) {
+    return null;
+  }
+  return (
+    <View style={{ marginTop: 8 }}>
+      <TaxBreakdown components={document.calculated_tax_components ?? null} currency={currency} />
+    </View>
+  );
+}
+
+function DocumentPartyTax({ document }: { document: FinancialDocumentDetail }) {
+  const styles = useThemedStyles(createStyles);
+  const party = document.party ?? document.suggested_party;
+  const partyTaxRows = usePartyTaxDisplayRows(party);
+  const { taxIdFormats, jurisdiction } = useTaxRegime();
+  const billToLabel = taxIdFormats.indirect_tax_id?.label ?? "Bill-to tax ID";
+  const billTo = readBillToTaxId(document);
+  const partyIndirect = readIndirectTaxId(party);
+  const showBillTo = Boolean(billTo) && billTo !== partyIndirect;
+  const rows = [...partyTaxRows];
+  if (showBillTo) {
+    rows.push({ label: billToLabel, value: billTo });
+  }
+  if (jurisdiction === "IN" || !rows.length) {
+    return null;
+  }
+  return (
+    <Card style={styles.section}>
+      <Text style={styles.sectionTitle}>Tax identifiers</Text>
+      {rows.map((row) => (
+        <InfoRow key={row.label} label={row.label} value={row.value} />
+      ))}
+    </Card>
   );
 }
 

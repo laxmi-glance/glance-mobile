@@ -6,6 +6,10 @@ import { radius, space, useAppTheme, useThemedStyles, type ThemeTokens } from ".
 type Props = {
   canApprove: boolean;
   canReject: boolean;
+  /** The document's approval status; a reject-only pending document is held, not approved. */
+  approvalStatus?: string | null;
+  /** Why approving is not offered, shown on a held document. */
+  reason?: string;
   actingOn?: "approved" | "rejected" | null;
   onApprove: () => void;
   onReject: () => void;
@@ -14,6 +18,8 @@ type Props = {
 export default function ApprovalActions({
   canApprove,
   canReject,
+  approvalStatus,
+  reason,
   actingOn,
   onApprove,
   onReject,
@@ -50,6 +56,25 @@ export default function ApprovalActions({
             onPress={onApprove}
           />
         </View>
+      </View>
+    );
+  }
+
+  if (canReject && approvalStatus !== "approved") {
+    // Held by its approval policy until details are filled in: nobody may approve it yet, but an
+    // approver may reject it (a duplicate or junk upload, say).
+    return (
+      <View style={styles.card}>
+        <Text style={styles.kicker}>Approval on hold</Text>
+        <Text style={styles.lead}>{reason || "This payable cannot be approved yet."}</Text>
+        <ActionRow
+          label="Reject document"
+          icon="close-circle-outline"
+          tone="danger"
+          disabled={acting}
+          loading={actingOn === "rejected"}
+          onPress={onReject}
+        />
       </View>
     );
   }

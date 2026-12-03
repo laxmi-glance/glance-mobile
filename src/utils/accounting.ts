@@ -1,6 +1,6 @@
 import type { LedgerGroup } from "../types/accounting";
 import type { StatusTone } from "./documentStatus";
-import { formatInr, humanizeKey } from "./money";
+import { formatBooks, humanizeKey } from "./money";
 
 const POSTING_LABELS: Record<string, string> = {
   POSTED: "Posted",
@@ -59,9 +59,9 @@ export function formatDrCr(value?: string | number | null): string {
     return String(value);
   }
   if (amount === 0) {
-    return formatInr(0);
+    return formatBooks(0);
   }
-  return `${formatInr(Math.abs(amount))} ${amount > 0 ? "Dr" : "Cr"}`;
+  return `${formatBooks(Math.abs(amount))} ${amount > 0 ? "Dr" : "Cr"}`;
 }
 
 export function formatSideAmount(value?: string | number | null): string {
@@ -72,7 +72,7 @@ export function formatSideAmount(value?: string | number | null): string {
   if (!Number.isFinite(amount) || amount === 0) {
     return "—";
   }
-  return formatInr(amount);
+  return formatBooks(amount);
 }
 
 export function previousIsoDate(iso: string): string {

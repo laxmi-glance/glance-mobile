@@ -21,11 +21,14 @@ import type { JournalEntryListItem } from "../types/accounting";
 import type { RootStackParamList } from "../types/navigation";
 import { postingStatusLabel, postingStatusTone, voucherLabel } from "../utils/accounting";
 import { formatDate } from "../utils/dates";
-import { formatInr } from "../utils/money";
+import { formatBooks } from "../utils/money";
+import useTaxRegime from "../hooks/useTaxRegime";
 
 type Props = NativeStackScreenProps<RootStackParamList, "GeneralLedger">;
 
 export default function GeneralLedgerScreen({ navigation }: Props) {
+  // Re-render in the books currency once the company's tax regime has loaded.
+  useTaxRegime();
   const { colors } = useAppTheme();
   const styles = useThemedStyles(createStyles);
   const { allows, loading: rbacLoading } = useRbac();
@@ -133,7 +136,7 @@ export default function GeneralLedgerScreen({ navigation }: Props) {
                       {formatDate(item.date)} · {voucherLabel(item)}
                     </Text>
                   </View>
-                  <Text style={styles.amount}>{formatInr(item.total_debit)}</Text>
+                  <Text style={styles.amount}>{formatBooks(item.total_debit)}</Text>
                 </View>
                 {item.narration ? (
                   <Text style={styles.narration} numberOfLines={2}>

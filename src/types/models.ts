@@ -62,6 +62,8 @@ export interface PartyBrief {
   alias?: string | null;
   gstin?: string | null;
   pan_number?: string | null;
+  indirect_tax_id?: string | null;
+  income_tax_id?: string | null;
 }
 
 export interface UserBrief {
@@ -87,6 +89,8 @@ export interface FinancialDocumentListItem {
   tax?: string | number | null;
   tds?: string | number | null;
   invoice_currency?: string | null;
+  /** Books currency per unit of invoice_currency, when the invoice is in a foreign currency. */
+  exchange_rate_applied?: string | number | null;
   gl_posting_status?: GLPostingStatus | null;
   approval_status?: ApprovalStatus | null;
   validation_status?: ValidationStatus | string | null;
@@ -108,6 +112,8 @@ export interface FinancialDocumentItem {
   total?: string | number | null;
   line_total?: string | number | null;
   base_amount?: string | number | null;
+  base_currency_amount?: string | number | null;
+  invoice_currency_amount?: string | number | null;
   gst_rate?: string | number | null;
   gst_amount?: string | number | null;
   tds_amount?: string | number | null;
@@ -127,6 +133,12 @@ export interface DocumentApproval {
   approved_by?: UserBrief | null;
 }
 
+export type CalculatedTaxComponent = {
+  code?: string;
+  label?: string;
+  amount?: string | number | null;
+};
+
 export interface FinancialDocumentDetail extends FinancialDocumentListItem {
   due_date?: string | null;
   amount?: string | number | null;
@@ -135,6 +147,9 @@ export interface FinancialDocumentDetail extends FinancialDocumentListItem {
   approval_at?: string | null;
   document_approval?: DocumentApproval | null;
   items?: FinancialDocumentItem[];
+  bill_to_gstin?: string | null;
+  bill_to_tax_id?: string | null;
+  calculated_tax_components?: CalculatedTaxComponent[] | null;
 }
 
 export interface FinancialDocumentStats {
@@ -260,4 +275,65 @@ export interface AppNotification {
   severity?: string;
   fixable?: boolean;
   resolved?: boolean;
+}
+
+/** Where a document stands in its approval, from /financial-document/<id>/approval-trail/. */
+export interface ApprovalTrailPerson {
+  id: string;
+  name: string;
+}
+
+export interface ApprovalTrailAssignment {
+  id: string;
+  approver: ApprovalTrailPerson | null;
+  status: "pending" | "approved" | "rejected" | "not_needed" | "replaced";
+  source: "policy" | "delegation" | "reassignment" | "escalation";
+  on_behalf_of?: ApprovalTrailPerson | null;
+  /** Who recorded the decision; differs from the approver only for an override. */
+  decided_by?: ApprovalTrailPerson | null;
+  decided_at?: string | null;
+  is_override?: boolean;
+  remarks?: string;
+}
+
+export interface ApprovalTrailStep {
+  id: string;
+  sequence: number;
+  name: string;
+  mode: "all" | "any";
+  status: "waiting" | "pending" | "approved" | "rejected" | "cancelled";
+  assignments: ApprovalTrailAssignment[];
+}
+
+export interface ApprovalTrailRun {
+  id: string;
+  policy_name: string;
+  status: "in_progress" | "approved" | "rejected" | "cancelled";
+  end_reason?: string;
+  steps: ApprovalTrailStep[];
+}
+
+export interface ApprovalTrail {
+  approval_status: ApprovalStatus | "";
+  governed_by_policy: boolean;
+  policy_name?: string | null;
+  /** Whether the signed-in user may approve or reject right now. */
+  can_decide: boolean;
+  /**
+   * Whether the signed-in user may reject. Equals can_decide, except for a document its policy
+   * holds until details are filled in: nobody may approve it, but an approver may reject it.
+   */
+  can_reject?: boolean;
+  /** What the document lacks before its approval policy sends it to approvers. */
+  details_missing?: string[];
+  /** True when deciding would be an owner or admin override of someone else's step. */
+  is_override: boolean;
+  current_step?: {
+    sequence: number;
+    total_steps: number;
+    name: string;
+    mode: "all" | "any";
+  } | null;
+  waiting_for: ApprovalTrailPerson[];
+  runs: ApprovalTrailRun[];
 }

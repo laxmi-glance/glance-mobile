@@ -13,6 +13,7 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { ApScreenProps } from "../types/navigation";
 import financialDocumentService from "../services/financialDocument.service";
+import companyService from "../services/company.service";
 import type {
   ApprovalStatus,
   FinancialDocumentListItem,
@@ -24,14 +25,17 @@ import Screen from "../components/Screen";
 import PageHeader from "../components/PageHeader";
 import { apiErrorMessage } from "../utils/errors";
 import { useRbac } from "../hooks/useRbac";
-import { isProcessingRow } from "../utils/approval";
+import useTaxRegime from "../hooks/useTaxRegime";
+import { isProcessingRow, purchaseApprovalRequired } from "../utils/approval";
 import { mergeUniqueById } from "../utils/lists";
 import { radius, space, useAppTheme, useThemedStyles, type ThemeTokens } from "../theme";
 
 export default function ApListScreen({ navigation }: ApScreenProps) {
   const { colors } = useAppTheme();
   const styles = useThemedStyles(createStyles);
-  const { canViewAp, config, loading: rbacLoading } = useRbac();
+  const { canViewAp, canReadDocumentProcessor, loading: rbacLoading } = useRbac();
+  // Rows show amounts in the books currency: re-render once the tax regime has loaded.
+  useTaxRegime();
   const [documents, setDocuments] = useState<FinancialDocumentListItem[]>([]);
   const [stats, setStats] = useState<FinancialDocumentStats | null>(null);
   const [loading, setLoading] = useState(true);
@@ -41,6 +45,7 @@ export default function ApListScreen({ navigation }: ApScreenProps) {
   const [hasMore, setHasMore] = useState(true);
   const [search, setSearch] = useState("");
   const [approvalStatus, setApprovalStatus] = useState<ApprovalStatus | undefined>();
+  const [approvalOff, setApprovalOff] = useState(false);
   const searchRef = useRef(search);
   const fetchGen = useRef(0);
   const loadingMoreRef = useRef(false);
@@ -49,8 +54,24 @@ export default function ApListScreen({ navigation }: ApScreenProps) {
     searchRef.current = search;
   }, [search]);
 
+  // The approval switch, read once per visit rather than with every search or filter.
+  useEffect(() => {
+    let active = true;
+    void companyService.getCurrent().then((company) => {
+      if (active && company) {
+        setApprovalOff(!purchaseApprovalRequired(company));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const loadDocuments = useCallback(
     async (pageNum = 1, replace = false, query = searchRef.current) => {
+      if (rbacLoading || !canViewAp) {
+        return;
+      }
       const isReplace = replace || pageNum === 1;
       if (isReplace) {
         fetchGen.current += 1;
@@ -89,15 +110,15 @@ export default function ApListScreen({ navigation }: ApScreenProps) {
         setLoadingMore(false);
       }
     },
-    [approvalStatus]
+    [approvalStatus, canViewAp, rbacLoading]
   );
 
   useEffect(() => {
-    if (rbacLoading) {
+    if (rbacLoading || !canViewAp) {
       return;
     }
     void loadDocuments(1, true);
-  }, [loadDocuments, rbacLoading]);
+  }, [canViewAp, loadDocuments, rbacLoading]);
 
   const onRefresh = useCallback(() => {
     setRefreshing(true);
@@ -121,7 +142,22 @@ export default function ApListScreen({ navigation }: ApScreenProps) {
     navigation.navigate("ApDocument", { documentId: item.id });
   };
 
-  if (!rbacLoading && config && !canViewAp) {
+  if (rbacLoading) {
+    return (
+      <Screen edges={[]}>
+        <PageHeader
+          title="Documents"
+          subtitle="Processed Documents list"
+          icon="documents-outline"
+        />
+        <View style={styles.overlay}>
+          <ActivityIndicator size="large" color={colors.brand} />
+        </View>
+      </Screen>
+    );
+  }
+
+  if (!canViewAp) {
     return (
       <Screen edges={[]}>
         <PageHeader
@@ -144,9 +180,11 @@ export default function ApListScreen({ navigation }: ApScreenProps) {
         title="Documents"
         subtitle="Processed Documents list"
         icon="documents-outline"
-        supportingIcon="file-tray-full-outline"
+        supportingIcon={canReadDocumentProcessor ? "file-tray-full-outline" : undefined}
         supportingAccessibilityLabel="Open processing queue"
-        onSupportingPress={() => navigation.navigate("Queue")}
+        onSupportingPress={
+          canReadDocumentProcessor ? () => navigation.navigate("Queue") : undefined
+        }
         menuActions={[
           {
             key: "refresh",
@@ -168,7 +206,7 @@ export default function ApListScreen({ navigation }: ApScreenProps) {
             onPress={() => applyStatus(undefined)}
           />
           <StatChip
-            label="Pending"
+            label={approvalOff ? "Drafts" : "Pending"}
             value={stats.pending}
             active={approvalStatus === "pending"}
             onPress={() => applyStatus("pending")}
@@ -209,7 +247,9 @@ export default function ApListScreen({ navigation }: ApScreenProps) {
 
       <FlatList
         data={documents}
-        renderItem={({ item }) => <ApDocumentRow item={item} onPress={() => openItem(item)} />}
+        renderItem={({ item }) => (
+          <ApDocumentRow item={item} approvalOff={approvalOff} onPress={() => openItem(item)} />
+        )}
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.list}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
@@ -234,7 +274,7 @@ export default function ApListScreen({ navigation }: ApScreenProps) {
         }
       />
 
-      {loading || rbacLoading ? (
+      {loading ? (
         <View style={styles.overlay}>
           <ActivityIndicator size="large" color={colors.brand} />
         </View>
