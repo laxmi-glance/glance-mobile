@@ -2,27 +2,28 @@
 /**
  * Mobile app version tools.
  *
- * User-facing versions are tracked per environment in env-versions.json.
- * package.json "version" is the npm/package identity and a fallback only.
+ * package.json "version" is the single source of the app version for every
+ * environment (local, staging, production), the same as glance-frontend,
+ * glance-backend and glance-connector.
  * Android versionCode / iOS buildNumber stay on EAS remote autoIncrement.
  *
  * Commands:
- *   get [--env=<name>]                 Print all env versions, or one env
- *   set <x.y.z> --env=<name>           Set env-versions.json for one env
- *   bump <patch|minor|major> --env=    Bump env-versions.json for one env
+ *   get                                Print the version
+ *   set <x.y.z>                        Set package.json version
+ *   bump <patch|minor|major>           Bump package.json version
  *   prepare [--env=<name>]             Write version metadata into build-env.json
  *
- * Packaged builds (`pnpm run build:*` → scripts/build.js) prompt to bump that
- * environment's patch version unless skipped/overridden:
- *   SKIP_VERSION_BUMP=1          Keep that env's version as-is (no prompt)
- *   MOBILE_VERSION=1.2.3         Force this env's version in env-versions.json (no prompt)
+ * Packaged builds (`pnpm run build:*` -> scripts/build.js) prompt to bump the patch
+ * version unless skipped/overridden:
+ *   SKIP_VERSION_BUMP=1          Keep the version as-is (no prompt)
+ *   MOBILE_VERSION=1.2.3         Force the version; written to package.json (no prompt)
  *
- * Prompt: "Current staging version is x.y.z. Do you want to bump it? [y/N]" (stderr)
- * Answer y/yes → patch bump for that env only. Anything else, EOF, or CI → keep version.
+ * Prompt: "Current version is x.y.z. Do you want to bump it? [y/N]" (stderr)
+ * Answer y/yes -> patch bump. Anything else, EOF, or CI -> keep version.
  *
  * Examples:
  *   node scripts/version-tools.js get
- *   node scripts/version-tools.js bump patch --env=staging
+ *   node scripts/version-tools.js bump patch
  *   MOBILE_VERSION=1.2.0 pnpm run build:production
  *   SKIP_VERSION_BUMP=1 pnpm run build:staging
  */
@@ -36,7 +37,6 @@ const { execSync } = require("child_process");
 const root = path.resolve(__dirname, "..");
 const packagePath = path.join(root, "package.json");
 const buildEnvPath = path.join(root, "build-env.json");
-const envVersionsPath = path.join(root, "env-versions.json");
 const BUILD_HISTORY_LIMIT = 200;
 const ENV_NAMES = ["local", "staging", "production"];
 const FORCED_VERSION_ENV = "MOBILE_VERSION";
@@ -49,18 +49,29 @@ function readPackageJson() {
   return JSON.parse(fs.readFileSync(packagePath, "utf8"));
 }
 
-function writePackageJson(pkg) {
-  fs.writeFileSync(packagePath, `${JSON.stringify(pkg, null, 2)}\n`, "utf8");
+/**
+ * Replace only the top-level "version" value so the rest of package.json keeps its
+ * formatting and line endings (JSON.stringify would reflow arrays and drop CRLF).
+ */
+function writePackageVersion(version) {
+  const raw = fs.readFileSync(packagePath, "utf8");
+  const pattern = /^(\s*"version"\s*:\s*)"[^"]*"/m;
+  if (!pattern.test(raw)) {
+    throw new Error('package.json has no "version" field');
+  }
+  const next = raw.replace(pattern, `$1"${version}"`);
+  // The first "version" line must be the top-level field; check before writing.
+  if (JSON.parse(next).version !== version) {
+    throw new Error('package.json: the first "version" line is not the top-level version field');
+  }
+  fs.writeFileSync(packagePath, next, "utf8");
 }
 
-function normalizeEnvName(appEnv, { required = false } = {}) {
+function normalizeEnvName(appEnv) {
   const env = String(appEnv || "")
     .trim()
     .toLowerCase();
   if (!env) {
-    if (required) {
-      throw new Error(`Missing env. Use --env=${ENV_NAMES.join("|")}`);
-    }
     return null;
   }
   if (!ENV_NAMES.includes(env)) {
@@ -75,82 +86,8 @@ function requireSemver(version) {
   return v;
 }
 
-function defaultEnvVersions() {
-  const fallback = requireSemver(readPackageJson().version);
-  const out = {};
-  for (const env of ENV_NAMES) {
-    out[env] = fallback;
-  }
-  return out;
-}
-
-function readEnvVersions() {
-  const defaults = defaultEnvVersions();
-  if (!fs.existsSync(envVersionsPath)) {
-    return defaults;
-  }
-
-  let parsed;
-  try {
-    parsed = JSON.parse(fs.readFileSync(envVersionsPath, "utf8"));
-  } catch (err) {
-    throw new Error(
-      `Invalid env-versions.json (${err.message}). Fix or restore the file before building — refusing to fall back so versions are not overwritten.`
-    );
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error(
-      "Invalid env-versions.json: expected an object of { local, staging, production } versions."
-    );
-  }
-
-  const out = { ...defaults };
-  for (const env of ENV_NAMES) {
-    if (parsed[env] == null || String(parsed[env]).trim() === "") {
-      continue;
-    }
-    try {
-      out[env] = requireSemver(parsed[env]);
-    } catch (err) {
-      throw new Error(`Invalid ${env} version in env-versions.json: ${err.message}`);
-    }
-  }
-  return out;
-}
-
-function writeEnvVersions(versions) {
-  const current = readEnvVersions();
-  const next = {};
-  for (const env of ENV_NAMES) {
-    const raw = versions && versions[env] != null ? versions[env] : current[env];
-    next[env] = requireSemver(raw);
-  }
-  fs.writeFileSync(envVersionsPath, `${JSON.stringify(next, null, 2)}\n`, "utf8");
-  return next;
-}
-
-function getEnvVersion(appEnv) {
-  const env = normalizeEnvName(appEnv);
-  if (!env) {
-    return requireSemver(readPackageJson().version);
-  }
-  return readEnvVersions()[env];
-}
-
-function setEnvVersion(appEnv, nextVersion) {
-  const env = normalizeEnvName(appEnv, { required: true });
-  const v = requireSemver(nextVersion);
-  const versions = readEnvVersions();
-  const prev = versions[env];
-  versions[env] = v;
-  writeEnvVersions(versions);
-  console.log(`[version] ${env} ${prev} → ${v}`);
-  return v;
-}
-
-function bumpEnvVersion(appEnv, part) {
-  const current = getEnvVersion(appEnv);
-  return setEnvVersion(appEnv, bumpSemver(current, part));
+function getPackageVersion() {
+  return requireSemver(readPackageJson().version);
 }
 
 function validateVersion(version) {
@@ -227,18 +164,14 @@ function readForcedVersion() {
 
 /**
  * Resolve the user-facing app version for Expo / EAS.
- * MOBILE_VERSION overrides env-versions.json when set (packaged builds also persist it).
- * @param {string} [appEnv]
+ * MOBILE_VERSION overrides package.json when set (packaged builds also persist it).
  */
-function resolveAppVersion(appEnv) {
+function resolveAppVersion() {
   const fromEnv = readForcedVersion();
   if (fromEnv) {
     return requireSemver(fromEnv);
   }
-  if (appEnv) {
-    return getEnvVersion(appEnv);
-  }
-  return requireSemver(readPackageJson().version);
+  return getPackageVersion();
 }
 
 function resolveBuildVersion(appVersion) {
@@ -269,7 +202,7 @@ function readBuildEnvJson() {
 }
 
 function prepareBuildMetadata(appEnv) {
-  const version = resolveAppVersion(appEnv);
+  const version = resolveAppVersion();
   const buildVersion = resolveBuildVersion(version);
   const builtAt = new Date().toISOString();
   const gitSha = getGitSha();
@@ -305,10 +238,8 @@ function toSafeBuildNumber(value) {
 
 function setPackageVersion(nextVersion) {
   const v = requireSemver(nextVersion);
-  const pkg = readPackageJson();
-  const prev = pkg.version;
-  pkg.version = v;
-  writePackageJson(pkg);
+  const prev = readPackageJson().version;
+  writePackageVersion(v);
   console.log(`[version] package.json ${prev} → ${v}`);
   return v;
 }
@@ -326,11 +257,7 @@ function isAffirmativeBumpAnswer(raw) {
   return s === "y" || s === "yes";
 }
 
-function formatVersionBumpPrompt(currentVersion, appEnv) {
-  const env = String(appEnv || "").trim();
-  if (env) {
-    return `Current ${env} version is ${currentVersion}. Do you want to bump it? [y/N] `;
-  }
+function formatVersionBumpPrompt(currentVersion) {
   return `Current version is ${currentVersion}. Do you want to bump it? [y/N] `;
 }
 
@@ -399,7 +326,7 @@ function askQuestion(question, io) {
   });
 }
 
-async function promptForVersionBump(currentVersion, appEnv) {
+async function promptForVersionBump(currentVersion) {
   if (isCiEnvironment()) {
     console.log(`[version] bump skipped (CI); using ${currentVersion}`);
     return false;
@@ -409,7 +336,7 @@ async function promptForVersionBump(currentVersion, appEnv) {
     console.log(`[version] bump skipped (non-interactive); using ${currentVersion}`);
     return false;
   }
-  const answer = await askQuestion(formatVersionBumpPrompt(currentVersion, appEnv), io);
+  const answer = await askQuestion(formatVersionBumpPrompt(currentVersion), io);
   const yes = isAffirmativeBumpAnswer(answer);
   if (!yes) {
     console.log(`[version] bump declined; using ${currentVersion}`);
@@ -418,10 +345,9 @@ async function promptForVersionBump(currentVersion, appEnv) {
 }
 
 /**
- * Prompt to bump patch on packaged builds.
- * Bumps only the target environment in env-versions.json.
- * MOBILE_VERSION writes that env's version (no prompt) so EAS cloud sees it.
- * SKIP_VERSION_BUMP=1/true keeps the current env version (no prompt).
+ * Prompt to bump patch on packaged builds (package.json, shared by every env).
+ * MOBILE_VERSION writes package.json (no prompt) so EAS cloud sees it.
+ * SKIP_VERSION_BUMP=1/true keeps the current version (no prompt).
  * SKIP_VERSION_BUMP and MOBILE_VERSION together are rejected.
  *
  * @param {string} [appEnv]
@@ -436,28 +362,27 @@ async function autoBumpForPackagedBuild(appEnv, options = {}) {
   if (skip && forcedVersion) {
     throw new Error(`Cannot set both SKIP_VERSION_BUMP and ${FORCED_VERSION_ENV}`);
   }
-  const env = normalizeEnvName(appEnv);
-  const versionLabel = env || "package.json";
+  normalizeEnvName(appEnv); // reject an unknown env name before touching package.json
 
-  const previousVersion = env ? getEnvVersion(env) : requireSemver(readPackageJson().version);
+  const previousVersion = getPackageVersion();
 
   if (forcedVersion) {
     const newVersion = requireSemver(forcedVersion);
     // EAS evaluates app.config.js on the worker, which only sees uploaded files.
     // Persist the forced version so cloud builds match the local override.
-    if (env && previousVersion !== newVersion) {
-      setEnvVersion(env, newVersion);
+    if (previousVersion !== newVersion) {
+      setPackageVersion(newVersion);
       return { bumped: true, previousVersion, newVersion, buildNumber: null };
     }
     console.log(
-      `[version] auto-bump skipped (${FORCED_VERSION_ENV}=${newVersion}); ${versionLabel} stays ${previousVersion}`
+      `[version] auto-bump skipped (${FORCED_VERSION_ENV}=${newVersion}); package.json stays ${previousVersion}`
     );
     return { bumped: false, previousVersion, newVersion, buildNumber: null };
   }
 
   if (skip) {
     console.log(
-      `[version] auto-bump skipped (SKIP_VERSION_BUMP); using ${versionLabel} ${previousVersion}`
+      `[version] auto-bump skipped (SKIP_VERSION_BUMP); using package.json ${previousVersion}`
     );
     return { bumped: false, previousVersion, newVersion: previousVersion, buildNumber: null };
   }
@@ -466,15 +391,15 @@ async function autoBumpForPackagedBuild(appEnv, options = {}) {
   const usingCustomConfirm = typeof options.confirmBump === "function";
   const confirmed = usingCustomConfirm
     ? (await options.confirmBump(previousVersion, nextVersion)) === true
-    : (await promptForVersionBump(previousVersion, env)) === true;
+    : (await promptForVersionBump(previousVersion)) === true;
   if (!confirmed) {
     if (usingCustomConfirm) {
-      console.log(`[version] bump declined; using ${versionLabel} ${previousVersion}`);
+      console.log(`[version] bump declined; using package.json ${previousVersion}`);
     }
     return { bumped: false, previousVersion, newVersion: previousVersion, buildNumber: null };
   }
 
-  const newVersion = env ? setEnvVersion(env, nextVersion) : setPackageVersion(nextVersion);
+  const newVersion = setPackageVersion(nextVersion);
 
   const existing = readBuildEnvJson();
   const existingHistoryRaw = Array.isArray(existing.BUILD_HISTORY)
@@ -508,7 +433,7 @@ async function autoBumpForPackagedBuild(appEnv, options = {}) {
   };
   fs.writeFileSync(buildEnvPath, `${JSON.stringify(nextBuildEnv, null, 2)}\n`, "utf8");
   console.log(
-    `[version] bumped ${versionLabel} ${previousVersion} → ${newVersion} (build #${buildNumber}, ${builtAt})`
+    `[version] bumped package.json ${previousVersion} → ${newVersion} (build #${buildNumber}, ${builtAt})`
   );
   return { bumped: true, previousVersion, newVersion, buildNumber };
 }
@@ -534,57 +459,34 @@ function parsePositionalArgs(argv) {
   return argv.filter((a) => !String(a).startsWith("--"));
 }
 
-function printAllEnvVersions() {
-  const versions = readEnvVersions();
-  const width = Math.max(...ENV_NAMES.map((name) => name.length));
-  for (const env of ENV_NAMES) {
-    console.log(`${env.padEnd(width)}  ${versions[env]}`);
-  }
-  return versions;
-}
-
-function usageEnvList() {
-  return ENV_NAMES.join("|");
-}
-
 function main(argv = process.argv.slice(2)) {
   const cmd = argv[0];
-  const env = parseExplicitEnvArg(argv);
   const positionals = parsePositionalArgs(argv);
+  if ((cmd === "set" || cmd === "bump") && argv.some((a) => String(a).startsWith("--env"))) {
+    throw new Error(
+      "--env is not used: one version in package.json covers every environment. Drop --env."
+    );
+  }
   if (!cmd || cmd === "get") {
-    if (env) {
-      const version = getEnvVersion(env);
-      console.log(version);
-      return version;
-    }
-    return printAllEnvVersions();
+    const version = getPackageVersion();
+    console.log(version);
+    return version;
   }
   if (cmd === "set") {
     const nextVersion = positionals[1];
     if (!nextVersion) {
-      throw new Error(`Usage: node scripts/version-tools.js set <x.y.z> [--env=${usageEnvList()}]`);
+      throw new Error("Usage: node scripts/version-tools.js set <x.y.z>");
     }
-    if (!env) {
-      throw new Error(
-        `Missing --env=${usageEnvList()}. App versions live in env-versions.json (e.g. --env=staging).`
-      );
-    }
-    return setEnvVersion(env, nextVersion);
+    return setPackageVersion(nextVersion);
   }
   if (cmd === "bump") {
-    const part = positionals[1] || "patch";
-    if (!env) {
-      throw new Error(
-        `Missing --env=${usageEnvList()}. App versions live in env-versions.json (e.g. --env=staging).`
-      );
-    }
-    return bumpEnvVersion(env, part);
+    return bumpPackageVersion(positionals[1] || "patch");
   }
   if (cmd === "prepare") {
     return prepareBuildMetadata(parseEnvArg(argv));
   }
   console.error(
-    `Usage: node scripts/version-tools.js <get|set|bump|prepare> [--env=${usageEnvList()}] ...`
+    `Usage: node scripts/version-tools.js <get|set|bump|prepare> [--env=${ENV_NAMES.join("|")}] ...`
   );
   process.exit(2);
 }
@@ -603,7 +505,6 @@ module.exports = {
   SEMVER_PATTERN,
   ENV_NAMES,
   FORCED_VERSION_ENV,
-  envVersionsPath,
   validateVersion,
   parseSemver,
   formatSemver,
@@ -613,10 +514,7 @@ module.exports = {
   prepareBuildMetadata,
   setPackageVersion,
   bumpPackageVersion,
-  readEnvVersions,
-  getEnvVersion,
-  setEnvVersion,
-  bumpEnvVersion,
+  getPackageVersion,
   autoBumpForPackagedBuild,
   formatBuildTimestamp,
   isAffirmativeBumpAnswer,

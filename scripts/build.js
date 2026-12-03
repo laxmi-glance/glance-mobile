@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * EAS mobile build: prompt to bump that env's patch → prepare version metadata → eas-cli.
+ * EAS mobile build: prompt to bump the patch version → prepare version metadata → eas-cli.
  *
  * Usage: node scripts/build.js <local|staging|production> [android|ios|all] [--apk] [...eas args]
  *
@@ -14,12 +14,12 @@
  * Enter / store keeps the Play Store profile. CI skips the prompt and builds the AAB.
  *
  * Env overrides:
- *   MOBILE_VERSION=1.2.3    Force this env's version in env-versions.json (skips bump prompt)
- *   SKIP_VERSION_BUMP=1     Keep current env-versions.json version (no prompt, no patch bump)
+ *   MOBILE_VERSION=1.2.3    Force the version in package.json (skips bump prompt)
+ *   SKIP_VERSION_BUMP=1     Keep the current package.json version (no prompt, no patch bump)
  *
- * Interactive builds ask on stderr: "Current staging version is x.y.z. Do you want to bump it? [y/N]"
- * Answer y/yes to patch-bump that environment only; anything else keeps the current env version.
- * CI (CI/TF_BUILD/GITHUB_ACTIONS/…) skips both prompts and keeps the current env version.
+ * Interactive builds ask on stderr: "Current version is x.y.z. Do you want to bump it? [y/N]"
+ * Answer y/yes to patch-bump package.json (one version for every environment); anything else keeps it.
+ * CI (CI/TF_BUILD/GITHUB_ACTIONS/…) skips both prompts and keeps the current version.
  */
 "use strict";
 
@@ -222,7 +222,7 @@ async function main() {
 
   const bumpResult = await autoBumpForPackagedBuild(envName);
   const meta = prepareBuildMetadata(envName);
-  const version = meta.version || resolveAppVersion(envName);
+  const version = meta.version || resolveAppVersion();
   const profile = resolveEasProfile(envName, apk);
 
   const easArgs = [
@@ -240,7 +240,7 @@ async function main() {
 
   console.log(`[build] env=${envName} version=${version} platform=${platform} profile=${profile}`);
   if (bumpResult.bumped) {
-    console.log("[build] Commit env-versions.json with this release.");
+    console.log("[build] Commit package.json with this release.");
   }
 
   const launch = resolveNpxLaunch(easArgs);

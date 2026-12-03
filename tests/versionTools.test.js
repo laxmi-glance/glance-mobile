@@ -19,9 +19,7 @@ const {
   isAffirmativeBumpAnswer,
   formatVersionBumpPrompt,
   isCiEnvironment,
-  readEnvVersions,
-  getEnvVersion,
-  setEnvVersion,
+  getPackageVersion,
   ENV_NAMES,
   FORCED_VERSION_ENV,
   main,
@@ -36,24 +34,35 @@ const {
 
 const packagePath = path.join(__dirname, "..", "package.json");
 const buildEnvPath = path.join(__dirname, "..", "build-env.json");
-const envVersionsPath = path.join(__dirname, "..", "env-versions.json");
 
 function readPkgVersion() {
   return JSON.parse(fs.readFileSync(packagePath, "utf8")).version;
 }
 
-function snapshotEnvVersions() {
-  return fs.existsSync(envVersionsPath) ? fs.readFileSync(envVersionsPath, "utf8") : null;
+function snapshotFiles() {
+  const pkgRaw = fs.readFileSync(packagePath, "utf8");
+  const buildEnvRaw = fs.existsSync(buildEnvPath) ? fs.readFileSync(buildEnvPath, "utf8") : null;
+  return () => {
+    fs.writeFileSync(packagePath, pkgRaw, "utf8");
+    if (buildEnvRaw != null) {
+      fs.writeFileSync(buildEnvPath, buildEnvRaw, "utf8");
+    } else if (fs.existsSync(buildEnvPath)) {
+      fs.unlinkSync(buildEnvPath);
+    }
+  };
 }
 
-function restoreEnvVersions(raw) {
-  if (raw == null) {
-    if (fs.existsSync(envVersionsPath)) {
-      fs.unlinkSync(envVersionsPath);
-    }
-    return;
-  }
-  fs.writeFileSync(envVersionsPath, raw, "utf8");
+function snapshotEnv(keys) {
+  const prev = {};
+  keys.forEach((key) => {
+    prev[key] = process.env[key];
+  });
+  return () => {
+    keys.forEach((key) => {
+      if (prev[key] === undefined) delete process.env[key];
+      else process.env[key] = prev[key];
+    });
+  };
 }
 
 function assert(cond, msg) {
@@ -148,9 +157,6 @@ function testBumpAnswerParsing() {
   const prompt = formatVersionBumpPrompt("1.2.3");
   assert(prompt.includes("1.2.3"), "prompt shows current version");
   assert(prompt.includes("Do you want to bump it?"), "prompt asks to bump");
-  const envPrompt = formatVersionBumpPrompt("1.2.3", "staging");
-  assert(envPrompt.includes("staging"), "env prompt names the environment");
-  assert(envPrompt.includes("1.2.3"), "env prompt shows current version");
 }
 
 function testCiEnvironmentFlags() {
@@ -186,10 +192,8 @@ function testCiEnvironmentFlags() {
 
 async function testAutoBumpSkipFlags() {
   const before = readPkgVersion();
-  const envBefore = { ...readEnvVersions() };
-  const envRaw = snapshotEnvVersions();
-  const prevSkip = process.env.SKIP_VERSION_BUMP;
-  const prevForced = process.env[FORCED_VERSION_ENV];
+  const restoreFiles = snapshotFiles();
+  const restoreEnv = snapshotEnv(["SKIP_VERSION_BUMP", FORCED_VERSION_ENV]);
   try {
     process.env.SKIP_VERSION_BUMP = "1";
     process.env[FORCED_VERSION_ENV] = "9.9.9";
@@ -201,216 +205,101 @@ async function testAutoBumpSkipFlags() {
       assert(String(err.message).includes("Cannot set both"), "both flags rejected");
     }
     assert(bothThrew, "SKIP_VERSION_BUMP + MOBILE_VERSION throws");
-    assertEq(readEnvVersions().staging, envBefore.staging, "no write when both flags set");
     assertEq(readPkgVersion(), before, "package.json unchanged when both flags set");
 
     delete process.env[FORCED_VERSION_ENV];
     process.env.SKIP_VERSION_BUMP = "1";
     const skipped = await autoBumpForPackagedBuild("local");
     assertEq(skipped.bumped, false, "SKIP_VERSION_BUMP does not bump");
-    assertEq(skipped.newVersion, envBefore.local, "keeps env version");
+    assertEq(skipped.newVersion, before, "keeps package version");
     assertEq(readPkgVersion(), before, "package.json unchanged on skip");
-    assertEq(readEnvVersions().local, envBefore.local, "env-versions.json unchanged on skip");
 
     delete process.env.SKIP_VERSION_BUMP;
     process.env[FORCED_VERSION_ENV] = "9.9.9";
     const forced = await autoBumpForPackagedBuild("staging");
-    assertEq(forced.bumped, true, "MOBILE_VERSION writes the forced env version for EAS");
+    assertEq(forced.bumped, true, "MOBILE_VERSION writes the forced version for EAS");
     assertEq(forced.newVersion, "9.9.9", "forced version used for build");
-    assertEq(readPkgVersion(), before, "package.json unchanged when MOBILE_VERSION set");
-    assertEq(readEnvVersions().staging, "9.9.9", "staging set to MOBILE_VERSION");
-    assertEq(
-      readEnvVersions().production,
-      envBefore.production,
-      "production unchanged when MOBILE_VERSION targets staging"
-    );
+    assertEq(readPkgVersion(), "9.9.9", "package.json set to MOBILE_VERSION");
 
-    process.env[FORCED_VERSION_ENV] = "9.9.9";
-    const forcedSame = await autoBumpForPackagedBuild("staging");
+    const forcedSame = await autoBumpForPackagedBuild("production");
     assertEq(forcedSame.bumped, false, "same MOBILE_VERSION does not rewrite");
-    assertEq(readEnvVersions().staging, "9.9.9", "staging stays forced version");
+    assertEq(readPkgVersion(), "9.9.9", "package.json stays forced version");
   } finally {
-    restoreEnvVersions(envRaw);
-    if (prevSkip === undefined) delete process.env.SKIP_VERSION_BUMP;
-    else process.env.SKIP_VERSION_BUMP = prevSkip;
-    if (prevForced === undefined) delete process.env[FORCED_VERSION_ENV];
-    else process.env[FORCED_VERSION_ENV] = prevForced;
+    restoreFiles();
+    restoreEnv();
   }
 }
 
 async function testAutoBumpPromptConfirm() {
   const before = readPkgVersion();
-  const envBefore = { ...readEnvVersions() };
-  const pkgRaw = fs.readFileSync(packagePath, "utf8");
-  const envRaw = snapshotEnvVersions();
-  const hadBuildEnv = fs.existsSync(buildEnvPath);
-  const buildEnvRaw = hadBuildEnv ? fs.readFileSync(buildEnvPath, "utf8") : null;
-  const prevSkip = process.env.SKIP_VERSION_BUMP;
-  const prevForced = process.env[FORCED_VERSION_ENV];
+  const restoreFiles = snapshotFiles();
+  const restoreEnv = snapshotEnv(["SKIP_VERSION_BUMP", FORCED_VERSION_ENV]);
   try {
     delete process.env.SKIP_VERSION_BUMP;
     delete process.env[FORCED_VERSION_ENV];
 
     const declined = await autoBumpForPackagedBuild("local", { confirmBump: () => false });
     assertEq(declined.bumped, false, "n does not bump");
-    assertEq(declined.newVersion, envBefore.local, "declined keeps current env version");
+    assertEq(declined.newVersion, before, "declined keeps current version");
     assertEq(readPkgVersion(), before, "package.json unchanged when bump declined");
-    assertEq(readEnvVersions().local, envBefore.local, "env-versions unchanged when bump declined");
 
     const truthyString = await autoBumpForPackagedBuild("local", { confirmBump: () => "n" });
     assertEq(truthyString.bumped, false, "truthy non-true confirm does not bump");
     assertEq(readPkgVersion(), before, "package.json unchanged for truthy non-true confirm");
 
-    const expectedNext = bumpSemver(envBefore.local, "patch");
-    const accepted = await autoBumpForPackagedBuild("local", { confirmBump: () => true });
+    const expectedNext = bumpSemver(before, "patch");
+    const accepted = await autoBumpForPackagedBuild("staging", { confirmBump: () => true });
     assertEq(accepted.bumped, true, "y bumps");
-    assertEq(accepted.previousVersion, envBefore.local, "records previous env version");
-    assertEq(accepted.newVersion, expectedNext, "patch-bumps to next env version");
-    assertEq(readEnvVersions().local, expectedNext, "env-versions.json updated on y");
-    assertEq(readPkgVersion(), before, "package.json not updated for env bump");
-    assertEq(
-      readEnvVersions().production,
-      envBefore.production,
-      "production version unchanged after local bump"
-    );
-    assertEq(
-      readEnvVersions().staging,
-      envBefore.staging,
-      "staging version unchanged after local bump"
-    );
+    assertEq(accepted.previousVersion, before, "records previous version");
+    assertEq(accepted.newVersion, expectedNext, "patch-bumps to next version");
+    assertEq(readPkgVersion(), expectedNext, "package.json updated on y");
+    assertEq(resolveAppVersion(), expectedNext, "every env resolves the bumped version");
   } finally {
-    fs.writeFileSync(packagePath, pkgRaw, "utf8");
-    restoreEnvVersions(envRaw);
-    if (hadBuildEnv) {
-      fs.writeFileSync(buildEnvPath, buildEnvRaw, "utf8");
-    } else if (fs.existsSync(buildEnvPath)) {
-      fs.unlinkSync(buildEnvPath);
-    }
-    if (prevSkip === undefined) delete process.env.SKIP_VERSION_BUMP;
-    else process.env.SKIP_VERSION_BUMP = prevSkip;
-    if (prevForced === undefined) delete process.env[FORCED_VERSION_ENV];
-    else process.env[FORCED_VERSION_ENV] = prevForced;
+    restoreFiles();
+    restoreEnv();
   }
 }
 
 async function testCiSkipsBumpWithoutPrompt() {
   const before = readPkgVersion();
-  const envBefore = { ...readEnvVersions() };
-  const envRaw = snapshotEnvVersions();
-  const prevSkip = process.env.SKIP_VERSION_BUMP;
-  const prevForced = process.env[FORCED_VERSION_ENV];
-  const prevCi = process.env.CI;
+  const restoreFiles = snapshotFiles();
+  const restoreEnv = snapshotEnv(["SKIP_VERSION_BUMP", FORCED_VERSION_ENV, "CI"]);
   try {
     delete process.env.SKIP_VERSION_BUMP;
     delete process.env[FORCED_VERSION_ENV];
     process.env.CI = "true";
     const result = await autoBumpForPackagedBuild("local");
     assertEq(result.bumped, false, "CI does not bump");
-    assertEq(result.newVersion, envBefore.local, "CI keeps current env version");
+    assertEq(result.newVersion, before, "CI keeps current version");
     assertEq(readPkgVersion(), before, "package.json unchanged in CI");
-    assertEq(readEnvVersions().local, envBefore.local, "env-versions.json unchanged in CI");
   } finally {
-    restoreEnvVersions(envRaw);
-    if (prevSkip === undefined) delete process.env.SKIP_VERSION_BUMP;
-    else process.env.SKIP_VERSION_BUMP = prevSkip;
-    if (prevForced === undefined) delete process.env[FORCED_VERSION_ENV];
-    else process.env[FORCED_VERSION_ENV] = prevForced;
-    if (prevCi === undefined) delete process.env.CI;
-    else process.env.CI = prevCi;
+    restoreFiles();
+    restoreEnv();
   }
 }
 
-function testEnvVersionsAreIndependent() {
-  const envRaw = snapshotEnvVersions();
-  const prevForced = process.env[FORCED_VERSION_ENV];
-  const prevExpoVersion = process.env.EXPO_PUBLIC_APP_VERSION;
+function testAppVersionComesFromPackageJson() {
+  const restoreEnv = snapshotEnv([FORCED_VERSION_ENV, "EXPO_PUBLIC_APP_VERSION"]);
   try {
     assertEq(ENV_NAMES.join(","), "local,staging,production", "known envs");
     delete process.env[FORCED_VERSION_ENV];
     delete process.env.EXPO_PUBLIC_APP_VERSION;
-    setEnvVersion("staging", "2.3.4");
-    setEnvVersion("production", "1.0.0");
-    setEnvVersion("local", "1.5.0");
-    assertEq(getEnvVersion("staging"), "2.3.4", "staging set independently");
-    assertEq(getEnvVersion("production"), "1.0.0", "production set independently");
-    assertEq(getEnvVersion("local"), "1.5.0", "local set independently");
-    assertEq(resolveAppVersion("staging"), "2.3.4", "resolveAppVersion uses staging entry");
-    assertEq(resolveAppVersion("production"), "1.0.0", "resolveAppVersion uses production entry");
+    assertEq(getPackageVersion(), readPkgVersion(), "getPackageVersion reads package.json");
+    assertEq(resolveAppVersion(), readPkgVersion(), "resolveAppVersion uses package.json");
+    assert(
+      !fs.existsSync(path.join(__dirname, "..", "env-versions.json")),
+      "no per-env version file"
+    );
     process.env.EXPO_PUBLIC_APP_VERSION = "8.8.8";
     assertEq(
-      resolveAppVersion("staging"),
-      "2.3.4",
-      "EXPO_PUBLIC_APP_VERSION does not override env-versions"
+      resolveAppVersion(),
+      readPkgVersion(),
+      "EXPO_PUBLIC_APP_VERSION does not override package.json"
     );
     process.env[FORCED_VERSION_ENV] = "9.9.9";
-    assertEq(resolveAppVersion("staging"), "9.9.9", "MOBILE_VERSION overrides env file");
+    assertEq(resolveAppVersion(), "9.9.9", "MOBILE_VERSION overrides package.json");
   } finally {
-    restoreEnvVersions(envRaw);
-    if (prevForced === undefined) delete process.env[FORCED_VERSION_ENV];
-    else process.env[FORCED_VERSION_ENV] = prevForced;
-    if (prevExpoVersion === undefined) delete process.env.EXPO_PUBLIC_APP_VERSION;
-    else process.env.EXPO_PUBLIC_APP_VERSION = prevExpoVersion;
-  }
-}
-
-function testReadEnvVersionsFailsClosed() {
-  const envRaw = snapshotEnvVersions();
-  try {
-    const corrupt = "{not-json";
-    fs.writeFileSync(envVersionsPath, corrupt, "utf8");
-    let threw = false;
-    try {
-      readEnvVersions();
-    } catch (err) {
-      threw = true;
-      assert(String(err.message).includes("env-versions.json"), "invalid JSON names the file");
-    }
-    assert(threw, "invalid JSON throws instead of falling back");
-    assertEq(
-      fs.readFileSync(envVersionsPath, "utf8"),
-      corrupt,
-      "read does not rewrite a corrupt file"
-    );
-
-    fs.writeFileSync(
-      envVersionsPath,
-      JSON.stringify({ local: "1.0.0", staging: "../evil", production: "9.9.9" }, null, 2),
-      "utf8"
-    );
-    threw = false;
-    try {
-      readEnvVersions();
-    } catch (err) {
-      threw = true;
-      assert(String(err.message).includes("staging"), "invalid env version names the env");
-    }
-    assert(threw, "invalid staging version throws");
-    assertEq(
-      JSON.parse(fs.readFileSync(envVersionsPath, "utf8")).production,
-      "9.9.9",
-      "does not clobber other envs on invalid staging"
-    );
-
-    fs.writeFileSync(
-      envVersionsPath,
-      JSON.stringify({ local: "1.0.0", staging: "1.0", production: "9.9.9" }, null, 2),
-      "utf8"
-    );
-    threw = false;
-    try {
-      readEnvVersions();
-    } catch (err) {
-      threw = true;
-      assert(String(err.message).includes("staging"), "non-semver staging names the env");
-    }
-    assert(threw, "non-semver staging throws");
-    assertEq(
-      JSON.parse(fs.readFileSync(envVersionsPath, "utf8")).production,
-      "9.9.9",
-      "does not clobber other envs on non-semver staging"
-    );
-  } finally {
-    restoreEnvVersions(envRaw);
+    restoreEnv();
   }
 }
 
@@ -462,10 +351,7 @@ function testBuildArgParsing() {
     !shouldPromptForProductionTarget("production", "ios", false),
     "ios production does not prompt"
   );
-  assert(
-    !shouldPromptForProductionTarget("staging", "android", false),
-    "staging does not prompt"
-  );
+  assert(!shouldPromptForProductionTarget("staging", "android", false), "staging does not prompt");
 
   let threw = false;
   try {
@@ -501,31 +387,63 @@ function testNpxLaunchAvoidsCmdSpawn() {
   assertEq(launch.args.join(" "), "eas-cli --version", "unix npx args preserved");
 }
 
-function testCliRequiresEnv() {
+function testCliSetAndBump() {
   const before = readPkgVersion();
-  const envRaw = snapshotEnvVersions();
+  const originalPkgRaw = fs.readFileSync(packagePath, "utf8");
+  const restoreFiles = snapshotFiles();
   try {
+    assertEq(main(["get"]), before, "get prints package version");
+    main(["set", "2.3.4"]);
+    assertEq(readPkgVersion(), "2.3.4", "set writes package.json");
+    assertEq(
+      fs.readFileSync(packagePath, "utf8"),
+      originalPkgRaw.replace(`"version": "${before}"`, '"version": "2.3.4"'),
+      "set changes only the version value"
+    );
+    main(["bump", "minor"]);
+    assertEq(readPkgVersion(), "2.4.0", "bump minor writes package.json");
+    main(["bump"]);
+    assertEq(readPkgVersion(), "2.4.1", "bump defaults to patch");
+
     let threw = false;
     try {
-      main(["set", "9.9.9"]);
-    } catch (err) {
+      main(["set", "1.0"]);
+    } catch (_e) {
       threw = true;
-      assert(String(err.message).includes("--env="), "set without env mentions --env");
     }
-    assert(threw, "set without env throws");
-    assertEq(readPkgVersion(), before, "set without env does not touch package.json");
+    assert(threw, "set rejects non-semver");
+    assertEq(readPkgVersion(), "2.4.1", "rejected set leaves package.json");
 
+    for (const args of [
+      ["set", "3.0.0", "--env=staging"],
+      ["bump", "patch", "--env=production"],
+    ]) {
+      threw = false;
+      try {
+        main(args);
+      } catch (err) {
+        threw = true;
+        assert(String(err.message).includes("--env is not used"), `${args[0]} names --env`);
+      }
+      assert(threw, `${args[0]} with --env throws`);
+      assertEq(readPkgVersion(), "2.4.1", `${args[0]} with --env leaves package.json`);
+    }
+
+    const nestedFirst = fs
+      .readFileSync(packagePath, "utf8")
+      .replace(/^\{(\r?\n)/, '{$1  "meta": {$1    "version": "0.0.1"$1  },$1');
+    fs.writeFileSync(packagePath, nestedFirst, "utf8");
     threw = false;
     try {
-      main(["bump", "patch"]);
+      main(["set", "3.0.0"]);
     } catch (err) {
       threw = true;
-      assert(String(err.message).includes("--env="), "bump without env mentions --env");
+      assert(String(err.message).includes("top-level"), "nested version names the problem");
     }
-    assert(threw, "bump without env throws");
-    assertEq(readPkgVersion(), before, "bump without env does not touch package.json");
+    assert(threw, "set refuses when the first version line is nested");
+    assertEq(fs.readFileSync(packagePath, "utf8"), nestedFirst, "refused set writes nothing");
   } finally {
-    restoreEnvVersions(envRaw);
+    restoreFiles();
   }
 }
 
@@ -538,11 +456,10 @@ async function run() {
   testPrepareWritesBuildEnv();
   testBumpAnswerParsing();
   testCiEnvironmentFlags();
-  testEnvVersionsAreIndependent();
-  testReadEnvVersionsFailsClosed();
+  testAppVersionComesFromPackageJson();
   testBuildArgParsing();
   testNpxLaunchAvoidsCmdSpawn();
-  testCliRequiresEnv();
+  testCliSetAndBump();
   await testAutoBumpSkipFlags();
   await testAutoBumpPromptConfirm();
   await testCiSkipsBumpWithoutPrompt();

@@ -2,8 +2,7 @@
  * Native cleartext HTTP is only enabled when talking to a local API.
  * Staging and production builds use HTTPS.
  *
- * Product version: env-versions.json for the active API environment.
- * package.json "version" is package identity and a fallback only.
+ * Product version: package.json "version" (one version for every environment).
  */
 const { ENV_NAMES, resolveAppVersion } = require("./scripts/version-tools");
 
@@ -13,7 +12,7 @@ module.exports = ({ config }) => {
   ).toLowerCase();
   const knownEnv = ENV_NAMES.includes(apiEnv) ? apiEnv : null;
   const allowLocalHttp = knownEnv === "local";
-  const version = resolveAppVersion(knownEnv || "local");
+  const version = resolveAppVersion();
 
   const plugins = (config.plugins || []).filter((plugin) => {
     const name = Array.isArray(plugin) ? plugin[0] : plugin;
